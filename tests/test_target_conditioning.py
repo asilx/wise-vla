@@ -3,6 +3,7 @@ import copy
 import pytest
 import torch
 
+from wise_vla.config import WISEConfig
 from wise_vla.data.dataset import PolicyCollator
 from wise_vla.model import WISEVLA
 
@@ -68,3 +69,55 @@ def test_flow_loss_trains_selector_without_target_labels(target_model, samples):
     ):
         grad = layer.weight.grad
         assert grad is not None and torch.isfinite(grad).all() and grad.abs().sum() > 0
+
+
+def test_relative_target_geometry_uses_one_observed_reference(config, samples):
+    config.action.condition_on_target = True
+    config.action.target_reference_node_type = 1
+    model = WISEVLA(config)
+    shifted, missing, ambiguous = (copy.deepcopy(samples[0]) for _ in range(3))
+    for node in shifted["graph"]["nodes"]:
+        node["features"][:3] = [v + 2 for v in node["features"][:3]]
+    missing["graph"]["nodes"][0]["type"] = 0
+    ambiguous["graph"]["nodes"][1]["type"] = 1
+    empty = dict(samples[0], graph={"nodes": [], "edges": []})
+    batch = PolicyCollator(config)([samples[0], shifted, missing, ambiguous, empty])
+    graph = batch["graph"]
+    # Make the selector uniform and isolate the relative projection from absolute geometry.
+    with torch.no_grad():
+        model.target_projection.weight.zero_()
+        model.graph_encoder.target_query.weight.zero_()
+        model.graph_encoder.target_query.bias.zero_()
+        graph.node_types[~graph.node_mask] = 1
+        graph.features[~graph.node_mask] = 100
+    context = model.encode(batch["vlm_inputs"], graph)
+    delta = (graph.features[0, 1, :3] - graph.features[0, 0, :3]) / 2
+    expected = model.relative_target_projection(torch.cat([delta, delta.norm().reshape(1)]))
+    torch.testing.assert_close(context.target_condition[0], expected)
+    torch.testing.assert_close(context.target_condition[1], expected)
+    assert context.target_condition[2:].count_nonzero() == 0
+    graph.target.fill_(-100)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        loss = model(**batch, mask_relations=False)["flow_loss"]
+    loss.backward()
+    for layer in (model.relative_target_projection, model.graph_encoder.target_query):
+        grad = layer.weight.grad
+        assert grad is not None and torch.isfinite(grad).all() and grad.abs().sum() > 0
+
+
+def test_relative_target_configuration_and_legacy_defaults(config):
+    saved = config.to_dict()
+    del saved["action"]["target_reference_node_type"]
+    assert WISEVLA(WISEConfig(**saved)).relative_target_projection is None
+    saved["action"]["target_reference_node_type"] = 2
+    with pytest.raises(ValueError, match="target_reference_node_type"):
+        WISEConfig(**saved)
+    saved["action"]["condition_on_target"] = True
+    for invalid in (-1, True, config.graph.num_node_types):
+        saved["action"]["target_reference_node_type"] = invalid
+        with pytest.raises(ValueError, match="target_reference_node_type"):
+            WISEConfig(**saved)
+    saved["action"]["target_reference_node_type"] = 2
+    saved["graph"]["node_feature_dim"] = 2
+    with pytest.raises(ValueError, match="xyz"):
+        WISEConfig(**saved)

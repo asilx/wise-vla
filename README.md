@@ -83,6 +83,22 @@ wise-vla-graph-reach evaluate --checkpoint runs/graph-reach/posttrained/latest.p
 
 The fine-tuning stage inherits the deployed weights and normalization and starts its own optimizer schedule. The same trainer accepts a WISE manifest of human expert takeovers on a robot. [Matched closed-loop results](docs/validation.md#corrective-post-training-2026-11-27)
 
+## Train a graph-conditioned pick-and-place policy
+
+A part belongs to one of two visually identical kit trays. WISE predicts planar motion and the gripper command from the top camera, proprioception and a live graph. A placement counts when the gripper releases a held part in the assigned tray. In the disturbed trials the part slips from the closed gripper during transport. The policy can observe the loss of contact and pick the part up again.
+
+```bash
+export OMP_NUM_THREADS=1
+wise-vla-pick-place generate --output runs/pick-place/nominal
+wise-vla-train --config configs/pick_place.yaml
+wise-vla-pick-place generate --with-recoveries --output runs/pick-place/mixed
+wise-vla-train --config configs/pick_place_posttrain.yaml --init-from runs/pick-place/base/latest.pt
+wise-vla-pick-place evaluate --checkpoint runs/pick-place/posttrained/latest.pt \
+  --pairs 64 --seed 20261128 --output runs/pick-place/posttrained/rollouts.json
+```
+
+The evaluator repeats each scene with both work orders and with the assignment edge removed. The report includes grasp, slip, regrasp and placement counts. The CPU recipe predicts one action per observation and uses the tracked gripper as the reference for target position. [Task and dataset contract](docs/training.md#pick-and-place-protocol) · [Measured results](docs/validation.md#pick-and-place-with-slip-recovery-2026-11-29)
+
 ## Train on a LeRobot recording
 
 Import complete episodes from a local LeRobot v3.0 dataset. This SO-100 example uses two cameras, six state and action channels, and the small CPU policy.
@@ -163,7 +179,7 @@ Graph topology, typed predicates, node attributes, and label embeddings particip
 | VLM integration and trainable graph/action network | Training graph/action weights on robot demonstrations |
 | LeRobot v3.0 import, frame-aligned graph annotations, masks, training-only statistics | Collecting grounded annotations for a target task |
 | AdamW, accumulation, bf16 AMP, DDP, EMA, resumable checkpoints | GPU throughput/memory profiling and large-scale training |
-| Offline imitation metrics and paired 2D graph-conditioned rollouts | Manipulation success and recovery on a robot or physics simulator |
+| Offline imitation metrics, planar reaching, kitting and slip-recovery rollouts | Manipulation success and recovery with physical contact dynamics or a robot |
 | Python and local HTTP inference | Robot-specific observation adapter, controller, and safety validation |
 
 See [validation record](docs/validation.md) for exactly what has been executed. Test assertions about dependence on the graph do not establish improved task performance. Action bounds are optional numerical checks, not collision avoidance or certified safety.
@@ -184,6 +200,7 @@ See [validation record](docs/validation.md) for exactly what has been executed. 
 | `src/wise_vla/checkpoint.py` | Atomic checkpoints, EMA, policy loading |
 | `src/wise_vla/policy.py` | Denormalization and action queue |
 | `src/wise_vla/evaluate.py` | Held-out imitation metrics and graph ablation |
+| `src/wise_vla/pick_place.py` | Grasp and release dynamics, expert recovery datasets and paired closed-loop evaluation |
 
 ## References and provenance
 

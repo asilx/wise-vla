@@ -1,5 +1,28 @@
 # Validation record
 
+## Pick and place with slip recovery (2026-11-29)
+
+The policy had to grasp one part, carry it and release it in the tray named by the work-order relation. We used the tiny CPU backbone, a single-action horizon and one reference node of type 2 for the gripper. The synthetic contact model supplies synchronized positions and grasp state. Nominal and disturbed trials use the same success criterion.
+
+The base policy trained for 2,400 updates on 96 nominal demonstrations from 48 training layouts (846 action-labelled ticks). From the same base EMA checkpoint, two fine-tunes each ran for 1,000 updates with batch size 24, peak learning rate 0.0005 and inherited normalization. One retained only the nominal data. The other added 96 expert recoveries (647 ticks), each starting immediately after a simulated slip. We repeated both stages with training seeds 42 and 43 and data seed 42. Eight separate validation layouts supplied 16 nominal demonstrations.
+
+We chose the action horizon on validation layouts. With training seed 42 and absolute target features, four-action predictions executing one command per tick reached the correct tray in 1/16 nominal and 0/16 disturbed trials after mixed-data training. Single-action predictions with the same data and update budgets reached it in 13/16 and 15/16, respectively. The held-out architecture comparison below fixes the horizon at one and varies the target-relative projection. This layer adds 256 learned weights in the tiny model.
+
+The test used 64 new layouts (seed 20261128), two tray assignments per layout and the same action-noise sequence for all paired conditions. Each policy therefore contributed 128 trials per training seed to each condition. The 256 trial results per condition pool two policies evaluated on the same scenes.
+
+| Policy | Correct placement, nominal | Regrasp after slip | Correct placement after slip |
+|---|---:|---:|---:|
+| Base, with gripper-relative target | 255/256 | 0/256 | 0/256 |
+| 1,000 more updates on nominal demonstrations | 256/256 | 0/256 | 0/256 |
+| 1,000 more updates on nominal and recovery demonstrations | 256/256 | 256/256 | 256/256 |
+| Same mixed-data recipe, absolute target features only | 232/256 | 256/256 | 219/256 |
+
+All four policies triggered a slip in every scheduled full-graph trial. Both training seeds of the mixed-data policy with gripper-relative input solved both tray assignments on all 64 layouts, including after a slip. With absolute target features alone, seeds 42 and 43 completed 109/128 and 110/128 disturbed trials. All 37 remaining trials ended with a release outside the trays after a successful regrasp.
+
+Removing only the `part_of` assignment edge yielded zero placements for the final policy. In this condition it never grasped the part, so no slip occurred and conditional recovery is undefined. The benchmark uses exact simulated object coordinates, a contact indicator and a single scripted disturbance. Physical contact dynamics, noisy sensing and real-robot performance remain unmeasured.
+
+For the nominal fine-tune control, change `training.manifest` in the post-training recipe to the nominal dataset and give it a separate output directory. For the architecture comparison, omit `target_reference_node_type` in both recipes and train both stages again. Use data seed 42 throughout. Set `training.seed` to 42 or 43 for each pair of stages and evaluate with `--split test --pairs 64 --seed 20261128`. The installed wheel reproduced the seed-42 base and post-training checkpoints byte for byte. [Run the pick-and-place experiment](../README.md#train-a-graph-conditioned-pick-and-place-policy)
+
 ## Corrective post-training (2026-11-27)
 
 We tested whether expert takeovers help the policy finish a reach after drifting away from the demonstrated path. Two tiny CPU policies trained for 1,200 steps supplied the starting checkpoints (training seeds 42 and 43). From each checkpoint we ran two matched 600-step fine-tunes. Both started from the same EMA weights and normalization, with fresh AdamW, peak LR 0.0004, 20 warmup steps, batch size 16 and EMA decay 0.97. One used only the 64 original demonstrations. The other also used expert recoveries from that source policy's training-layout rollouts.

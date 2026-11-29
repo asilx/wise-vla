@@ -65,6 +65,8 @@ wise-vla-graph-reach evaluate --checkpoint runs/graph-reach/posttrained/latest.p
 
 The example uses 32 training layouts with two goals per layout. Each learner rollout can add one expert recovery from a state off the nominal path. Eight separate validation layouts contain nominal demonstrations. These counts describe the synthetic example. For a physical dataset, increase coverage according to failures on held-out sessions and report the number of independent trials.
 
+For a manipulation example, `wise-vla-pick-place generate --with-recoveries` writes native episodes with a graph snapshot at every tick. The gripper can remain closed after losing the part. At that instant the graph loses its `holding` edge and the part's observed position changes. Each expert recovery starts at the first observation after the slip and ends at placement. The manifest ties that segment to its nominal layout and records the takeover tick. On hardware, the analogous inputs are time-aligned part tracking, gripper position and a contact estimate available at decision time. [Pick-and-place protocol](training.md#pick-and-place-protocol)
+
 For a robot run, point `training.manifest` at your deployment demonstrations and give the stage a fresh `training.output_dir`. Keep the source model configuration and state/action semantics. You can adjust graph loss weights and masking probability for the new label coverage. `--init-from` loads the deployed EMA weights when available and inherits the source coordinate normalization. It starts a fresh optimizer, schedule and sampler. To continue an interrupted stage, use `--resume` with **that stage's** checkpoint. [Training options](training.md#starting-a-new-training-stage)
 
 ## Deciding whether the data helped

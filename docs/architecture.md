@@ -53,6 +53,8 @@ The encoder computes the target vector once per observation. Every timestep in t
 
 The flag defaults to `false`, which preserves the original network and its checkpoint parameter names. Full graph ablation in the offline evaluator disables both graph-token attention input and the target vector. The closed-loop reach benchmark's `no_edges` condition instead recomputes the prediction with all nodes present and their relations removed.
 
+For tasks with a tracked gripper, `model.action.target_reference_node_type` can name the type of the reference node. With target conditioning enabled and exactly one observed reference of that type, the policy subtracts its xyz position from the predicted target's probability-weighted xyz position. A bias-free linear layer projects `[dx, dy, dz, distance]` into the action context. Both positions use the graph's common coordinate frame. This gives the action expert a direct measure of how far it must travel before contact. Missing or ambiguous references contribute a zero vector. The option defaults to `null` and older checkpoints use their original weights.
+
 ## Flow matching
 
 Let `a` be a demonstrated normalized action chunk, and `ε ~ N(0,I)`. The implementation consistently uses:

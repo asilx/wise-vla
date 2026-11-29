@@ -54,6 +54,7 @@ class ActionConfig:
     solver: str = "heun"
     time_sampling: str = "logit_normal"
     condition_on_target: bool = False
+    target_reference_node_type: int | None = None
 
 
 @dataclass
@@ -103,6 +104,16 @@ class WISEConfig:
             raise ValueError("time_sampling must be uniform or logit_normal")
         if not isinstance(self.action.condition_on_target, bool):
             raise ValueError("condition_on_target must be a boolean")
+        reference = self.action.target_reference_node_type
+        if reference is not None and (
+            type(reference) is not int
+            or not 0 <= reference < self.graph.num_node_types
+            or not self.action.condition_on_target
+            or self.graph.node_feature_dim < 3
+        ):
+            raise ValueError(
+                "target_reference_node_type requires a valid type, target conditioning and xyz features"
+            )
         if not 0 <= self.dropout < 1 or not 0 <= self.graph.relation_mask_probability <= 1:
             raise ValueError("Invalid dropout or relation mask probability")
         if min(self.graph.relation_loss_weight, self.graph.target_loss_weight) < 0:

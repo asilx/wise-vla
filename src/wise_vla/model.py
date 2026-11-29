@@ -47,6 +47,11 @@ class WISEVLA(nn.Module):
             if config.action.condition_on_target
             else None
         )
+        self.relative_target_projection = (
+            nn.Linear(4, dim, bias=False)
+            if config.action.target_reference_node_type is not None
+            else None
+        )
 
     def encode(self, vlm_inputs: dict, graph: GraphBatch) -> PolicyContext:
         features = self.backbone(vlm_inputs)
@@ -61,6 +66,19 @@ class WISEVLA(nn.Module):
             weights = targets.softmax(dim=-1, dtype=torch.float32).masked_fill(~graph.node_mask, 0)
             attributes = (weights.unsqueeze(-1) * graph.features).sum(dim=1)
             target_condition = self.target_projection(attributes.to(dtype))
+            if self.relative_target_projection is not None:
+                reference = graph.node_mask & graph.node_types.eq(
+                    self.config.action.target_reference_node_type
+                )
+                origin = (reference.unsqueeze(-1) * graph.features[..., :3]).sum(dim=1)
+                offset = (attributes[:, :3] - origin).masked_fill(
+                    reference.sum(1, keepdim=True) != 1, 0
+                )
+                distance = torch.linalg.vector_norm(offset, dim=-1, keepdim=True)
+                relative = torch.cat((offset, distance), dim=-1)
+                target_condition = target_condition + self.relative_target_projection(
+                    relative.to(dtype)
+                )
         return PolicyContext(visual, features.mask, nodes, mask, targets, target_condition)
 
     def _valid_actions(self, actions, mask):
