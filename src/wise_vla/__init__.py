@@ -2,6 +2,7 @@
 
 from .config import WISEConfig
 from .model import WISEVLA
+from .task_memory import TaskMemory
 
-__all__ = ["WISEConfig", "WISEVLA"]
+__all__ = ["TaskMemory", "WISEConfig", "WISEVLA"]
 __version__ = "0.1.0"

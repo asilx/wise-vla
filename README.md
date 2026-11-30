@@ -99,6 +99,36 @@ wise-vla-pick-place evaluate --checkpoint runs/pick-place/posttrained/latest.pt 
 
 The evaluator repeats each scene with both work orders and with the assignment edge removed. The report includes grasp, slip, regrasp and placement counts. The CPU recipe predicts one action per observation and uses the tracked gripper as the reference for target position. [Task and dataset contract](docs/training.md#pick-and-place-protocol) · [Measured results](docs/validation.md#pick-and-place-with-slip-recovery-2026-11-29)
 
+## Give the robot a work order once
+
+An operator can assign a part to a tray before the robot picks it up. Pass the same `TaskMemory` to the policy on later control ticks. A newer revision can redirect the part to another tray. The camera, tracked geometry and contact relation still come from each observation.
+
+```python
+from wise_vla import TaskMemory
+from wise_vla.policy import WISEPolicy
+
+policy = WISEPolicy.from_checkpoint("runs/pick-place/posttrained/latest.pt")
+order = TaskMemory("job-17")
+key = dict(scope="job-17", source="part", relation="part_of")
+order.update(**key, target="kit0", revision=1)
+
+# observation comes from the robot adapter on each control tick.
+action = policy.act(**observation, task_memory=order)
+
+# A later operator message arrives before the next control tick.
+order.update(**key, target="kit1", revision=2)
+action = policy.act(**next_observation, task_memory=order)
+```
+
+Run a paired comparison with one-time assignments, slips and mid-episode reassignments using the checkpoint from the preceding recipe.
+
+```bash
+wise-vla-pick-place evaluate-memory --checkpoint runs/pick-place/posttrained/latest.pt \
+  --pairs 64 --seed 20261130 --output runs/pick-place/posttrained/memory.json
+```
+
+The JSON records each issued order, its control step and the tray used to score the placement. [Work-order semantics and persistence](docs/architecture.md#work-order-memory) · [Measured comparison](docs/validation.md#sparse-and-revised-work-orders-2026-11-30)
+
 ## Train on a LeRobot recording
 
 Import complete episodes from a local LeRobot v3.0 dataset. This SO-100 example uses two cameras, six state and action channels, and the small CPU policy.
@@ -190,6 +220,7 @@ See [validation record](docs/validation.md) for exactly what has been executed. 
 |---|---|
 | `src/wise_vla/backbones.py` | Pretrained Qwen adapter, observation processor, offline test backbone |
 | `src/wise_vla/graph.py` | Graph schema/tensorization and timestamped world-state store |
+| `src/wise_vla/task_memory.py` | Work-order revisions, retractions and merging remembered facts with tracker observations |
 | `src/wise_vla/nn/graph_encoder.py` | Directed relational attention and graph auxiliary heads |
 | `src/wise_vla/nn/action_expert.py` | Continuous action transformer |
 | `src/wise_vla/model.py` | Policy composition, losses, flow integration |

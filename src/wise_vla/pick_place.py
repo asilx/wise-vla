@@ -14,11 +14,13 @@ from .checkpoint import checkpoint_sha256
 from .graph import WorldGraph
 from .graph_reach import SPLIT_IDS, Layout
 from .policy import WISEPolicy
+from .task_memory import TaskMemory
 
 INSTRUCTION = "Pick up the part and place it in its assigned kit tray."
 CONTACT_RADIUS = 0.055
 TRAY_RADIUS = 0.07
 MAX_STEPS = 32
+REASSIGN_STEP = 5  # One-based control step, before the action is sampled.
 TERMINAL = ("success", "wrong_tray", "early_release")
 
 
@@ -201,13 +203,29 @@ def generate(output, *, train_pairs=48, val_pairs=8, seed=42, recoveries=False):
     return output / "manifest.json"
 
 
-def _rollout(policy, scene, goal, seeds, *, disturb, assignment):
+def _rollout(policy, scene, orders, seeds, *, disturb, view, record_orders):
     policy.reset()
     state = scene.initial()
+    memory = TaskMemory("trial") if view in ("task_memory", "first_order_only") else None
+    goal = orders[1]
     events = {}
     outcome = "timeout"
     for tick, seed in enumerate(seeds, 1):
-        obs = scene.observation(state, goal, assignment=assignment)
+        issued = tick in orders
+        if issued:
+            goal = orders[tick]
+            if memory is not None and (tick == 1 or view == "task_memory"):
+                memory.update(
+                    scope="trial",
+                    source="part",
+                    relation="part_of",
+                    target=f"kit{goal}",
+                    revision=tick,
+                )
+        visible = view == "full" or (issued and view != "no_assignment")
+        obs = scene.observation(state, goal if visible else None, assignment=visible)
+        if memory is not None:
+            obs["task_memory"] = memory
         action = policy.act(**obs, seed=int(seed))
         state, event = scene.step(state, action, goal, disturb=disturb)
         if event == "grasp":
@@ -217,7 +235,11 @@ def _rollout(policy, scene, goal, seeds, *, disturb, assignment):
         elif event in TERMINAL:
             outcome = event
             break
-    return {"outcome": outcome, "steps": tick, "events": events}
+    result = {"outcome": outcome, "steps": tick, "events": events}
+    if record_orders:
+        result["order_updates"] = [{"step": t, "goal": g} for t, g in orders.items() if t <= tick]
+        result["scored_goal"] = goal
+    return result
 
 
 def _metrics(trials):
@@ -241,12 +263,16 @@ def _metrics(trials):
     }
 
 
-def benchmark(policy, *, pairs=32, seed=42, split="test"):
+def benchmark(policy, *, pairs=32, seed=42, split="test", sparse_orders=False):
     if pairs < 1 or seed < 0 or split not in {"val", "test"}:
         raise ValueError("Use a positive pair count, nonnegative seed and val or test split")
     cfg = policy.model.config.action
     if (cfg.state_dim, cfg.dim) != (3, 3):
         raise ValueError("Pick and place requires three state and three action channels")
+    views = ("full", "message_only", "task_memory") if sparse_orders else ("full", "no_assignment")
+    protocols = {"nominal": views, "slip": views}
+    if sparse_orders:
+        protocols["reassigned"] = (*views, "first_order_only")
     runs, metrics = [], {}
     for pair in range(pairs):
         scene = Scene.sample(seed, split, pair)
@@ -254,15 +280,19 @@ def benchmark(policy, *, pairs=32, seed=42, split="test"):
             2**31, size=MAX_STEPS
         )
         for goal in (0, 1):
-            for condition in ("nominal", "slip"):
-                for graph in ("full", "no_assignment"):
+            for condition, graph_views in protocols.items():
+                orders = {1: goal}
+                if condition == "reassigned":
+                    orders[REASSIGN_STEP] = 1 - goal
+                for graph in graph_views:
                     result = _rollout(
                         policy,
                         scene,
-                        goal,
+                        orders,
                         seeds,
                         disturb=condition == "slip",
-                        assignment=graph == "full",
+                        view=graph,
+                        record_orders=sparse_orders,
                     )
                     runs.append(
                         {
@@ -273,15 +303,15 @@ def benchmark(policy, *, pairs=32, seed=42, split="test"):
                             **result,
                         }
                     )
-    for condition in ("nominal", "slip"):
+    for condition, graph_views in protocols.items():
         metrics[condition] = {
             graph: _metrics(
                 [r for r in runs if r["condition"] == condition and r["graph"] == graph]
             )
-            for graph in ("full", "no_assignment")
+            for graph in graph_views
         }
     return {
-        "task": "pick_place",
+        "task": "pick_place_memory" if sparse_orders else "pick_place",
         "split": split,
         "seed": seed,
         "pairs": pairs,
@@ -303,12 +333,16 @@ def main():
     run = commands.add_parser(
         "evaluate", help="Measure grasp, placement and recovery on matched layouts"
     )
-    run.add_argument("--checkpoint", type=Path, required=True)
-    run.add_argument("--pairs", type=int, default=32)
-    run.add_argument("--split", choices=("val", "test"), default="test")
-    run.add_argument("--device", default="cpu")
-    run.add_argument("--output", type=Path)
-    for sub in (data, run):
+    memory_run = commands.add_parser(
+        "evaluate-memory", help="Measure one-shot and revised work orders on matched layouts"
+    )
+    for sub in (run, memory_run):
+        sub.add_argument("--checkpoint", type=Path, required=True)
+        sub.add_argument("--pairs", type=int, default=32)
+        sub.add_argument("--split", choices=("val", "test"), default="test")
+        sub.add_argument("--device", default="cpu")
+        sub.add_argument("--output", type=Path)
+    for sub in (data, run, memory_run):
         sub.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
     if args.command == "generate":
@@ -325,7 +359,13 @@ def main():
         with args.checkpoint.open("rb") as stream:
             digest = checkpoint_sha256(stream)
             policy = WISEPolicy.from_checkpoint(stream, device=args.device)
-        report = benchmark(policy, pairs=args.pairs, seed=args.seed, split=args.split)
+        report = benchmark(
+            policy,
+            pairs=args.pairs,
+            seed=args.seed,
+            split=args.split,
+            sparse_orders=args.command == "evaluate-memory",
+        )
         report["checkpoint_sha256"] = digest
         if args.output:
             args.output.write_text(json.dumps(report, indent=2) + "\n")

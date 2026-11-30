@@ -6,7 +6,15 @@ import pytest
 
 from wise_vla.data.dataset import EpisodeDataset, PolicyCollator
 from wise_vla.graph_reach import Layout
-from wise_vla.pick_place import CONTACT_RADIUS, MAX_STEPS, Scene, State, benchmark, generate
+from wise_vla.pick_place import (
+    CONTACT_RADIUS,
+    MAX_STEPS,
+    REASSIGN_STEP,
+    Scene,
+    State,
+    benchmark,
+    generate,
+)
 
 
 def test_gripper_requires_contact_and_a_new_close_command():
@@ -114,6 +122,47 @@ def test_missed_grasps_do_not_count_as_recovery_opportunities():
     assert m["grasps"] == m["slips"] == m["recovered_placements"] == 0
     assert m["recovery_rate"] is None
     assert all(r["steps"] == MAX_STEPS for r in report["runs"])
+
+
+def test_sparse_orders_and_revisions_reach_the_policy_only_on_message_steps():
+    traces = []
+
+    class Recorder(GraphOracle):
+        def reset(self):
+            self.trace = []
+            traces.append(self.trace)
+
+        def act(self, *, state, graph, seed, task_memory=None, **obs):
+            assert "target_id" not in graph
+            edges = [e["target"] for e in graph["edges"] if e["relation"] == "part_of"]
+            effective = task_memory.overlay(graph) if task_memory is not None else graph
+            self.trace.append((edges, effective, tuple(state), seed))
+            return super().act(state=state, graph=effective)
+
+    report = benchmark(Recorder(), pairs=3, seed=9, sparse_orders=True)
+    assert report["task"] == "pick_place_memory"
+    dense = {}
+    for run, trace in zip(report["runs"], traces, strict=True):
+        pair, goal, condition, view = (run[k] for k in ("pair", "goal", "condition", "graph"))
+        orders = {1: goal}
+        if condition == "reassigned":
+            orders[REASSIGN_STEP] = 1 - goal
+        assert run["order_updates"] == [{"step": t, "goal": g} for t, g in orders.items()]
+        assert run["scored_goal"] == (1 - goal if condition == "reassigned" else goal)
+        if view == "full":
+            dense[pair, goal, condition] = trace
+        else:
+            for tick, (edges, *_) in enumerate(trace, 1):
+                assert edges == ([f"kit{orders[tick]}"] if tick in orders else [])
+        if view == "task_memory":
+            # The graph sent to the model, proprioception and action noise match at every step.
+            assert [t[1:] for t in trace] == [t[1:] for t in dense[pair, goal, condition]]
+            assert run["outcome"] == "success"
+    m = report["metrics"]
+    assert m["nominal"]["message_only"]["wrong_trays"] == 3
+    assert m["slip"]["task_memory"]["recovered_placements"] == 6
+    assert m["reassigned"]["task_memory"]["both_goals_solved"] == 3
+    assert m["reassigned"]["first_order_only"]["wrong_trays"] == 6
 
 
 def test_native_nominal_and_post_slip_demonstrations(tmp_path, config):

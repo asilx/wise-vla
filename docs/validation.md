@@ -1,5 +1,21 @@
 # Validation record
 
+## Sparse and revised work orders (2026-11-30)
+
+We tested whether a trained policy can use a tray assignment that an operator supplies once, then follow a correction while carrying the part. We reproduced the two tiny CPU policies from the pick-and-place recipe below with training seeds 42 and 43 and data seed 42. We held each policy's EMA weights fixed across all conditions. The comparison used 64 new test layouts (seed 20261130), both initial tray assignments and the same per-step action noise across conditions. Each table cell pools 128 trials per policy on those same layouts.
+
+| Work order | Edge supplied every frame | Edge on message frames only | Same messages with task memory |
+|---|---:|---:|---:|
+| Assign at step 1 | 256/256 | 0/256 | 256/256 |
+| Assign at step 1, then slip during transport | 256/256 | 0/256 | 256/256 |
+| Assign at step 1, change tray before action 5 | 256/256 | 0/256 | 256/256 |
+
+Entries count releases of a held part in the **currently assigned** tray. The continuous-edge reference and task memory matched on outcome, episode length and grasp, slip and regrasp steps in all 768 paired trials. With task memory, every scheduled slip led to a regrasp and a correct placement. In the message-only condition, only two scheduled slips occurred and neither led to a regrasp.
+
+In all 256 task-memory reassignment trials, the part was already held when the second order arrived. A further control retained the first order and ignored the revision. It released the part in the old tray in all 256 trials. This comparison uses explicit structured messages, stable tracker IDs, exact planar geometry and a simulated contact signal.
+
+To reproduce, use `evaluate-memory --split test --pairs 64 --seed 20261130` on the mixed-data post-training checkpoints. Give each training seed its own output directories and pass its base checkpoint to its post-training stage. The JSON report written by `--output` includes the checkpoint SHA-256, the updates issued in each episode and the goal used for scoring. The evaluated checkpoint digests were `eb11b9f0a8af76308f08d3c1b5b3e9fb001f3b0b56090dd0aaa48b826630d05f` (42) and `35da21fb63d1b5c425d6296e337931be469c9622cd9b376385275dc1de924aaa` (43). [Command and policy API](../README.md#give-the-robot-a-work-order-once)
+
 ## Pick and place with slip recovery (2026-11-29)
 
 The policy had to grasp one part, carry it and release it in the tray named by the work-order relation. We used the tiny CPU backbone, a single-action horizon and one reference node of type 2 for the gripper. The synthetic contact model supplies synchronized positions and grasp state. Nominal and disturbed trials use the same success criterion.

@@ -11,6 +11,7 @@ import torch
 from .backbones import ObservationProcessor
 from .checkpoint import load_policy_model
 from .graph import GraphTensorizer
+from .task_memory import TaskMemory
 
 
 @dataclass
@@ -48,7 +49,11 @@ class WISEPolicy:
         self.last_context = None
 
     @torch.inference_mode()
-    def predict(self, *, images, instruction, state, graph, seed=None):
+    def predict(
+        self, *, images, instruction, state, graph, seed=None, task_memory: TaskMemory | None = None
+    ):
+        if task_memory is not None:
+            graph = task_memory.overlay(graph)
         batch_graph = self.tensorizer([graph])
         inputs = self.processor([{"images": images, "instruction": instruction}], batch_graph)
         inputs = {key: value.to(self.device) for key, value in inputs.items()}
@@ -67,10 +72,22 @@ class WISEPolicy:
             self.bounds.validate(actions)
         return actions
 
-    def act(self, *, images, instruction, state, graph, force_replan=False, seed=None):
+    def act(
+        self,
+        *,
+        images,
+        instruction,
+        state,
+        graph,
+        force_replan=False,
+        seed=None,
+        task_memory: TaskMemory | None = None,
+    ):
+        if task_memory is not None:
+            graph = task_memory.overlay(graph)
         # Invalidate cached actions on any graph change, including geometry or stale-node removal.
         signature = hashlib.sha256(json.dumps(graph, sort_keys=True).encode()).hexdigest()
-        context = (instruction, signature)
+        context = (instruction, signature, task_memory.scope if task_memory is not None else None)
         if force_replan or context != self.last_context:
             self.queue.clear()
         if not self.queue:
