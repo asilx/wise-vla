@@ -1,6 +1,8 @@
 import copy
+import json
 from dataclasses import replace
 
+import numpy as np
 import pytest
 import torch
 
@@ -83,6 +85,8 @@ def test_empty_and_padded_graphs_finite(config, model, samples):
 
 
 def test_world_graph_expiry_and_order():
+    with pytest.raises(ValueError, match="max_age"):
+        WorldGraph(max_age=float("nan"))
     world = WorldGraph(max_age=1)
     for uid in ("a", "b"):
         world.upsert_node(uid, label=uid, node_type=1, position=(0, 0, 0), timestamp=0)
@@ -96,3 +100,54 @@ def test_world_graph_expiry_and_order():
         world.snapshot(2, target_id="a")
     world.remove_node("a")
     assert not world.edges
+
+
+def test_tracker_numpy_values_produce_a_json_and_tensor_ready_snapshot(config):
+    world = WorldGraph(max_age=np.float32(2))
+    for uid in ("part", "kit"):
+        world.upsert_node(
+            uid,
+            label=uid,
+            node_type=np.int64(1),
+            position=np.array([0.25, 0, 0], np.float32),
+            confidence=np.float32(0.75),
+            timestamp=np.float32(4),
+        )
+    world.set_relation(
+        "part", "part_of", "kit", confidence=np.float32(0.5), timestamp=np.float32(4)
+    )
+    snapshot = world.snapshot(np.float32(5))
+    assert json.loads(json.dumps(snapshot, allow_nan=False)) == snapshot
+    batch = GraphTensorizer(config.graph)([snapshot])
+    assert batch.node_types.tolist() == [[1, 1]]
+    assert batch.features[0, 0, [0, 10, 11]].tolist() == [0.25, 0.75, 0.5]
+    assert batch.edges[0, 0, 1, config.graph.relations.index("part_of")].item() == 0.5
+
+
+@pytest.mark.parametrize("bad_time", [float("nan"), float("inf"), float("-inf")])
+def test_invalid_tracker_times_preserve_last_observation(bad_time):
+    world = WorldGraph()
+    fields = dict(label="part", node_type=1, position=(0, 0, 0))
+    world.upsert_node("a", **fields, timestamp=0)
+    world.upsert_node("b", **fields, timestamp=0)
+    world.set_relation("a", "near", "b", timestamp=0)
+    previous = world.snapshot(0)
+    with pytest.raises(ValueError, match="finite"):
+        world.upsert_node("a", **fields, timestamp=bad_time)
+    with pytest.raises(ValueError, match="finite"):
+        world.set_relation("a", "near", "b", timestamp=bad_time)
+    with pytest.raises(ValueError, match="finite"):
+        world.snapshot(bad_time)
+    assert world.snapshot(0) == previous
+    world.upsert_node("a", **fields, timestamp=1)
+    world.set_relation("a", "near", "b", timestamp=1)
+
+
+def test_invalid_tracker_geometry_leaves_last_pose_intact():
+    world = WorldGraph()
+    fields = dict(label="part", node_type=1)
+    world.upsert_node("part", **fields, position=(1, 2, 3), timestamp=10)
+    previous = world.snapshot(10)
+    with pytest.raises(ValueError, match="finite"):
+        world.upsert_node("part", **fields, position=(np.nan, 2, 3), timestamp=11)
+    assert world.snapshot(10) == previous

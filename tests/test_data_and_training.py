@@ -47,6 +47,15 @@ def test_statistics_count_timesteps_once(dataset):
     torch.testing.assert_close(stats.denormalize_action(stats.normalize_action(actions)), actions)
 
 
+def test_evaluation_only_reads_requested_batches(model, dataset):
+    stats = fit_stats(dataset)
+    dataset.episodes[0]["observations"][2]["images"] = {"front": "missing.png"}
+    result = evaluate(model, dataset, stats, batch_size=2, max_batches=1)
+    assert result["examples"] == 2
+    with pytest.raises(FileNotFoundError, match="missing.png"):
+        evaluate(model, dataset, stats, batch_size=2, max_batches=2)
+
+
 def test_dataset_root_and_invalid_stats(tmp_path):
     with pytest.raises(ValueError, match="escapes"):
         safe_path(tmp_path, "../outside")
@@ -229,6 +238,22 @@ def test_tiny_model_learns_fixed_flow_batch(model, batch):
         model(**batch, noise=noise, time=time, mask_relations=False)["flow_loss"].detach()
     )
     assert final < initial * 0.2, (initial, final)
+
+
+def test_policy_reuses_queued_chunk_for_equivalent_numpy_and_json_graphs(model, dataset):
+    policy = WISEPolicy(model, fit_stats(dataset))
+    sample = dataset[0]
+    obs = {key: sample[key] for key in ("images", "instruction", "state")}
+    graph = sample["graph"]
+    node = graph["nodes"][0]
+    node["features"] = np.asarray(node["features"], dtype=np.float32)
+    node["type"] = np.int64(node["type"])
+    graph["edges"][0]["confidence"] = np.float32(0.75)
+    native = json.loads(json.dumps(graph, default=lambda value: value.tolist()))
+    chunk = policy.predict(**obs, graph=native, seed=5)
+    np.testing.assert_array_equal(policy.predict(**obs, graph=graph, seed=5), chunk)
+    np.testing.assert_array_equal(policy.act(**obs, graph=graph, seed=5), chunk[0])
+    np.testing.assert_array_equal(policy.act(**obs, graph=native, seed=19), chunk[1])
 
 
 def test_policy_and_evaluation(config, model, dataset, tmp_path):

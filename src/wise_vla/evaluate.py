@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from itertools import islice
 from pathlib import Path
 
 import torch
@@ -31,9 +32,7 @@ def evaluate(model, dataset, stats, *, batch_size=4, seed=42, max_batches=None, 
         "graph_effect_squared": 0.0,
     }
     count, examples, correct, labeled = 0, 0, 0, 0
-    for index, batch in enumerate(loader):
-        if max_batches is not None and index >= max_batches:
-            break
+    for batch in islice(loader, max_batches):
         batch = batch_to(batch, device)
         targets, valid = batch["actions"], batch["action_mask"]
         noise = torch.randn(targets.shape, device=device, generator=generator)

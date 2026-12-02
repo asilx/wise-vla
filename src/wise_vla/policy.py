@@ -14,6 +14,12 @@ from .graph import GraphTensorizer
 from .task_memory import TaskMemory
 
 
+def _numpy_to_json(value):
+    if isinstance(value, (np.ndarray, np.generic)):
+        return value.tolist()
+    raise TypeError(f"Unsupported graph value: {type(value).__name__}")
+
+
 @dataclass
 class ActionBounds:
     """Optional bounds in the robot's denormalized action units; reject, don't silently clip."""
@@ -86,7 +92,8 @@ class WISEPolicy:
         if task_memory is not None:
             graph = task_memory.overlay(graph)
         # Invalidate cached actions on any graph change, including geometry or stale-node removal.
-        signature = hashlib.sha256(json.dumps(graph, sort_keys=True).encode()).hexdigest()
+        encoded = json.dumps(graph, sort_keys=True, default=_numpy_to_json).encode()
+        signature = hashlib.sha256(encoded).hexdigest()
         context = (instruction, signature, task_memory.scope if task_memory is not None else None)
         if force_replan or context != self.last_context:
             self.queue.clear()

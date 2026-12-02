@@ -93,6 +93,8 @@ Physical MAE averages the configured action channels and can mix units. Interpre
 
 Use `WISEPolicy.predict()` for a full denormalized chunk or `WISEPolicy.act()` for queued receding-horizon actions. Inputs are PIL images, instruction text, a state vector and a graph snapshot. The wrapper is stateful and must be reset between episodes. It replans on graph/instruction changes, but the controller owns timing and can force replanning after other events.
 
+Python adapters can supply NumPy coordinates, confidence scores and integer node types. `WorldGraph` converts them to JSON-compatible numbers. A non-finite timestamp or pose raises `ValueError` before the tracker replaces the previous observation.
+
 An optional `ActionBounds` object rejects chunks outside configured channel limits. It does not model joint dynamics, velocity/acceleration limits, collision geometry, reachability or functional safety. Keep those checks in the robot controller. The local HTTP example is a single-policy inference service with serialized model access; it is not an authenticated public service or a robot driver.
 
 ## Tests

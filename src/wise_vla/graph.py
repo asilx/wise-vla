@@ -1,11 +1,20 @@
 """Typed directed multi-relational graphs, independent of any graph database."""
 
+import math
+import operator
 from dataclasses import dataclass, replace
 
 import torch
 from torch import Tensor
 
 from .config import GraphConfig
+
+
+def _node_type_index(uid, value) -> int:
+    try:
+        return operator.index(value)
+    except TypeError as exc:
+        raise ValueError(f"Invalid node type for {uid}") from exc
 
 
 @dataclass
@@ -61,8 +70,8 @@ class GraphTensorizer:
                 value = torch.tensor(node["features"], dtype=torch.float32)
                 if value.shape != (cfg.node_feature_dim,) or not torch.isfinite(value).all():
                     raise ValueError(f"Node {uid}: expected {cfg.node_feature_dim} finite features")
-                node_type = node.get("type", 0)
-                if not isinstance(node_type, int) or not 0 <= node_type < cfg.num_node_types:
+                node_type = _node_type_index(uid, node.get("type", 0))
+                if not 0 <= node_type < cfg.num_node_types:
                     raise ValueError(f"Invalid node type for {uid}")
                 features[row, col], types[row, col], mask[row, col] = value, node_type, True
                 row_labels[col], row_ids[col] = str(node.get("label", uid)), uid
@@ -95,15 +104,24 @@ class GraphTensorizer:
         return GraphBatch(features, types, mask, edges, targets, labels, node_ids)
 
 
+def _finite_timestamp(value: float) -> float:
+    timestamp = float(value)
+    if not math.isfinite(timestamp):
+        raise ValueError("Observation and snapshot timestamps must be finite")
+    return timestamp
+
+
 class WorldGraph:
     """Small timestamped world-state store for a tracker/simulator/ROS adapter.
 
+    Finite tracker measurements are stored as native Python numbers for JSON snapshots.
     Coordinates are supplied by the caller in a common robot frame. This is not
     an object detector, an OWL reasoner, or a collision checker.
     """
 
     def __init__(self, max_age: float = 2.0):
-        if max_age <= 0:
+        max_age = float(max_age)
+        if math.isnan(max_age) or max_age <= 0:
             raise ValueError("max_age must be positive")
         self.max_age = max_age
         self.nodes: dict[str, dict] = {}
@@ -122,6 +140,7 @@ class WorldGraph:
         confidence=1.0,
         timestamp,
     ):
+        timestamp = _finite_timestamp(timestamp)
         if len(position) != 3 or len(quaternion) != 4 or len(size) != 3 or len(bbox) != 4:
             raise ValueError("Expected xyz(3), xyzw(4), size(3), bbox(4)")
         if not 0 <= confidence <= 1:
@@ -129,15 +148,19 @@ class WorldGraph:
         old = self.nodes.get(str(uid))
         if old and timestamp < old["timestamp"]:
             raise ValueError("Out-of-order node update")
+        features = [float(x) for x in (*position, *quaternion, *size, confidence, 0, *bbox)]
+        if not all(map(math.isfinite, features)):
+            raise ValueError("Node features must be finite")
         self.nodes[str(uid)] = {
             "id": str(uid),
             "label": label,
-            "type": node_type,
-            "features": [*position, *quaternion, *size, confidence, 0, *bbox],
-            "timestamp": float(timestamp),
+            "type": _node_type_index(uid, node_type),
+            "features": features,
+            "timestamp": timestamp,
         }
 
     def set_relation(self, source, relation, target, *, confidence=1.0, timestamp):
+        timestamp = _finite_timestamp(timestamp)
         source, target = str(source), str(target)
         if source not in self.nodes or target not in self.nodes or source == target:
             raise ValueError("Relations require two existing, distinct nodes")
@@ -151,8 +174,8 @@ class WorldGraph:
             "source": source,
             "target": target,
             "relation": relation,
-            "confidence": confidence,
-            "timestamp": float(timestamp),
+            "confidence": float(confidence),
+            "timestamp": timestamp,
         }
 
     def remove_node(self, uid):
@@ -164,6 +187,7 @@ class WorldGraph:
         self.edges.pop((str(source), str(target), relation), None)
 
     def snapshot(self, timestamp: float, target_id: str | None = None):
+        timestamp = _finite_timestamp(timestamp)
         nodes = []
         for node in self.nodes.values():
             age = timestamp - node["timestamp"]
