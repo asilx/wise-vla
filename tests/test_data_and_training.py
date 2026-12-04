@@ -7,7 +7,13 @@ import numpy as np
 import pytest
 import torch
 
-from wise_vla.checkpoint import EMA, load_policy_model, read_checkpoint, save_checkpoint
+from wise_vla.checkpoint import (
+    EMA,
+    checkpoint_sha256,
+    load_policy_model,
+    read_checkpoint,
+    save_checkpoint,
+)
 from wise_vla.data.dataset import EpisodeDataset, PolicyCollator, safe_path
 from wise_vla.data.normalization import NormalizationStats, fit_stats
 from wise_vla.demo import make_demo_dataset
@@ -29,6 +35,34 @@ def test_episode_boundaries_and_split(dataset):
     assert dataset[5]["timestep"] == 0
     val = EpisodeDataset(dataset.manifest, 8, split="val")
     assert {e["id"] for e in val.episodes}.isdisjoint({e["id"] for e in dataset.episodes})
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+def test_one_episode_directory_cannot_cross_splits(dataset, symlink):
+    manifest = dataset.manifest
+    content = json.loads(manifest.read_text())
+    train, val = content["episodes"][0], content["episodes"][-1]
+    val["path"] = "./" + train["path"]
+    if symlink:
+        alias = manifest.parent / "alias"
+        try:
+            alias.symlink_to(train["path"], target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"Directory symlinks unavailable: {exc}")
+        val["path"] = alias.name
+    manifest.write_text(json.dumps(content))
+    for split in ("train", "val", None):
+        with pytest.raises(ValueError, match="multiple splits") as error:
+            EpisodeDataset(manifest, 1, split=split)
+        assert train["id"] in str(error.value) and val["id"] in str(error.value)
+
+
+def test_split_selection_only_opens_selected_recordings(dataset):
+    content = json.loads(dataset.manifest.read_text())
+    content["episodes"][-1]["path"] = "unavailable-validation-recording"
+    dataset.manifest.write_text(json.dumps(content))
+    train = EpisodeDataset(dataset.manifest, 1, split="train")
+    assert len(train) == len(dataset)
 
 
 def test_action_dimension_mask_follows_future_timestep(dataset):
@@ -72,11 +106,55 @@ def test_checkpoint_roundtrip_preserves_frozen_tiny(model, batch, tmp_path):
     path = tmp_path / "policy.pt"
     save_checkpoint(path, model, stats=stats)
     torch.manual_seed(999)
-    restored, restored_stats = load_policy_model(path)
+    with path.open("rb") as stream:
+        stream.read(16)
+        assert checkpoint_sha256(stream) == hashlib.sha256(path.read_bytes()).hexdigest()
+        assert stream.tell() == 0
+        restored, restored_stats = load_policy_model(stream)
     after = restored.sample_actions(**inputs, noise=noise)
     torch.testing.assert_close(before, after, rtol=0, atol=0)
     assert restored_stats == stats
     assert not read_checkpoint(path)["excluded_frozen_backbone"]
+
+
+def test_overlapping_checkpoint_saves_publish_complete_payloads(
+    model, dataset, tmp_path, monkeypatch
+):
+    path = tmp_path / "checkpoints" / "latest.pt"
+    stats = fit_stats(dataset)
+    serialize = torch.save
+
+    def interleave(payload, destination):
+        serialize(payload, destination)
+        if payload["trainer"]["step"] == 1:
+            # Finish the other save between this writer's serialization and its rename.
+            save_checkpoint(path, model, stats=stats, trainer_state={"step": 2})
+            assert read_checkpoint(path)["trainer"]["step"] == 2
+
+    monkeypatch.setattr(torch, "save", interleave)
+    save_checkpoint(path, model, stats=stats, trainer_state={"step": 1})
+    assert read_checkpoint(path)["trainer"]["step"] == 1
+    assert list(path.parent.iterdir()) == [path]
+
+
+def test_failed_checkpoint_save_keeps_previous_file_and_cleans_staging(
+    model, dataset, tmp_path, monkeypatch
+):
+    path = tmp_path / "checkpoints" / "latest.pt"
+    stats = fit_stats(dataset)
+    save_checkpoint(path, model, stats=stats)
+    previous = path.read_bytes()
+
+    def interrupt(payload, destination):
+        with open(destination, "wb") as stream:
+            stream.write(b"partial")
+        raise OSError("interrupted write")
+
+    monkeypatch.setattr(torch, "save", interrupt)
+    with pytest.raises(OSError, match="interrupted write"):
+        save_checkpoint(path, model, stats=stats)
+    assert path.read_bytes() == previous
+    assert list(path.parent.iterdir()) == [path]
 
 
 def test_ema_context_restores_even_on_error(model):

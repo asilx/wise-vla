@@ -77,6 +77,8 @@ By default only graph, projection and action layers train. `vlm.frozen: false` e
 - Per-rank PyTorch RNG states, sampler epoch, batch offset and optimizer step.
 - World size, training settings, manifest checksum and PyTorch version.
 
+Each checkpoint writer stages its archive separately. A serialization error leaves the previous checkpoint available to readers. When two saves overlap, the last successful replacement determines which checkpoint is visible. Commands that record a source SHA-256, including `--init-from` and `wise-vla-pick-place evaluate`, hash the entire open file and load from that same handle.
+
 Frozen pretrained weights are not duplicated; they must be available at the saved Hub revision or unchanged local model directory. Loading uses `torch.load(..., weights_only=True)` and validates expected parameter keys. Resume resolves the saved revision before loading the backbone.
 
 Resume requires the same training plan and world size. You may change the output directory and logging/checkpoint cadence, but not batch size, accumulation, seed or the scheduler's total step budget. A manifest checksum detects manifest edits; it does not hash all image/array contents. Keep the entire dataset immutable. The exact CPU resume test uses `num_workers=0`, unchanged software and deterministic preprocessing. Different CUDA kernels, hardware or worker-side stochastic transformations can change results; bitwise GPU reproducibility is not claimed.

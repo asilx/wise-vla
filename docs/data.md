@@ -21,7 +21,7 @@ A dataset root contains `manifest.json` and one directory per episode. Each epis
 - `observations.jsonl`: exactly `T` JSON objects, in timestep order.
 - All observations at index `t` precede action `actions[t]`; do not insert future state or future graph information into an observation.
 - Image and optional graph-file paths are relative to the episode directory and cannot escape it.
-- Episodes must have unique IDs. Train/validation separation is by episode, not by randomly splitting overlapping chunks.
+- Give each episode a unique ID and split whole recordings before constructing overlapping chunks. The loader checks directory paths across all named splits in a manifest, including relative path aliases and symbolic links. An overlap error identifies both entries. For copies stored in separate directories, group them by source recording ID or content checksum when preparing splits.
 
 One observation line, shown pretty-printed for readability:
 

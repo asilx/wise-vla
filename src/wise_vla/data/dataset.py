@@ -19,6 +19,30 @@ def safe_path(root: Path, relative: str) -> Path:
     return path
 
 
+def _select_episodes(root, entries, split):
+    """Validate split assignments before opening any selected recording."""
+    seen_ids = set()
+    directory_splits = {}
+    selected = []
+    for entry in entries:
+        uid = entry["id"]
+        if uid in seen_ids:
+            raise ValueError("Duplicate episode ID in manifest")
+        seen_ids.add(uid)
+        path = safe_path(root, entry["path"])
+        entry_split = entry.get("split")
+        if entry_split is not None:
+            other_id, other_split = directory_splits.setdefault(path, (uid, entry_split))
+            if other_split != entry_split:
+                raise ValueError(
+                    f"Episode directory {path} appears in multiple splits "
+                    f"({other_id!r} in {other_split!r}, {uid!r} in {entry_split!r})"
+                )
+        if split is None or split == entry_split:
+            selected.append((uid, path))
+    return selected
+
+
 class EpisodeDataset(Dataset):
     """Memory-mapped arrays + one JSON observation per timestep.
 
@@ -34,14 +58,7 @@ class EpisodeDataset(Dataset):
         if horizon < 1:
             raise ValueError("horizon must be positive")
         self.horizon, self.episodes, self.index = horizon, [], []
-        seen = set()
-        for entry in content["episodes"]:
-            if entry["id"] in seen:
-                raise ValueError("Duplicate episode ID in manifest")
-            seen.add(entry["id"])
-            if split is not None and entry.get("split") != split:
-                continue
-            path = safe_path(self.manifest.parent, entry["path"])
+        for uid, path in _select_episodes(self.manifest.parent, content["episodes"], split):
             states = np.load(path / "states.npy", mmap_mode="r", allow_pickle=False)
             actions = np.load(path / "actions.npy", mmap_mode="r", allow_pickle=False)
             if (
@@ -64,7 +81,7 @@ class EpisodeDataset(Dataset):
                     "path": path,
                     "observations": observations,
                     "length": len(actions),
-                    "id": entry["id"],
+                    "id": uid,
                     "action_dim": actions.shape[1],
                     "state_dim": states.shape[1],
                 }

@@ -4,6 +4,7 @@ import hashlib
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import torch
 
@@ -75,9 +76,11 @@ def save_checkpoint(
         "trainer": trainer_state or {},
         "rng_states": rng_states,
     }
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    torch.save(payload, temporary)
-    temporary.replace(path)
+    with TemporaryDirectory(dir=path.parent, prefix=".wise-checkpoint-") as staging:
+        # PyTorch includes the basename in the archive, so only the directory varies per writer.
+        temporary = Path(staging) / (path.name + ".tmp")
+        torch.save(payload, temporary)
+        temporary.replace(path)
 
 
 def read_checkpoint(path):
@@ -88,11 +91,14 @@ def read_checkpoint(path):
 
 
 def checkpoint_sha256(stream):
-    """Fingerprint the same open file that will be loaded, even if latest.pt is replaced."""
-    digest = hashlib.sha256()
-    for block in iter(lambda: stream.read(1024 * 1024), b""):
-        digest.update(block)
+    """Hash the entire open checkpoint and rewind the same file for loading."""
     stream.seek(0)
+    digest = hashlib.sha256()
+    try:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    finally:
+        stream.seek(0)
     return digest.hexdigest()
 
 
