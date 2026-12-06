@@ -37,5 +37,12 @@ def test_local_http_prediction_contract(config, model, samples):
     actions = np.array(response.json()["actions"])
     assert actions.shape == (config.action.horizon, config.action.dim)
     assert np.isfinite(actions).all()
+    payload["graph"]["metric_goal"] = {"object_id": "cube", "anchor_id": "tray"}
+    metric = client.post("/predict", json=payload)
+    assert metric.status_code == 200, metric.text
+    assert not np.allclose(actions, metric.json()["actions"])
+    payload["graph"]["metric_goal"]["anchor_id"] = "missing"
+    assert client.post("/predict", json=payload).status_code == 422
+    del payload["graph"]["metric_goal"]
     payload["images"]["front"] = "not-base64"
     assert client.post("/predict", json=payload).status_code == 422

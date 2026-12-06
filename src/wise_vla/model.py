@@ -1,4 +1,4 @@
-"""Full differentiable WISE policy: pretrained VLM -> graph -> continuous actions."""
+"""WISE policy with a pretrained VLM, graph reasoning and metric object feedback."""
 
 from dataclasses import dataclass
 
@@ -9,9 +9,21 @@ from torch.nn import functional as F
 from .backbones import build_backbone
 from .config import WISEConfig
 from .graph import GraphBatch
+from .metric import PoseFeatures
 from .nn.action_expert import ActionExpert
 from .nn.attention import RMSNorm
 from .nn.graph_encoder import GraphEncoder
+from .nn.pose_encoder import GoalPoseEncoder, GoalPoseHead
+
+
+@dataclass
+class ActionContext:
+    visual: Tensor
+    visual_mask: Tensor
+    action_memory: Tensor
+    action_memory_mask: Tensor
+    target_condition: Tensor | None
+    pose_condition: Tensor | None
 
 
 @dataclass
@@ -22,6 +34,30 @@ class PolicyContext:
     graph_mask: Tensor
     target_logits: Tensor
     target_condition: Tensor | None = None
+    pose: PoseFeatures | None = None
+    pose_tokens: Tensor | None = None
+    pose_condition: Tensor | None = None
+
+    def for_actions(self, conditioning="full") -> ActionContext:
+        """Construct action keys once per chunk. Supervision uses the original nodes."""
+        if conditioning not in {"full", "graph", "pose", "none"}:
+            raise ValueError("conditioning must be full, graph, pose or none")
+        use_graph = conditioning in {"full", "graph"}
+        memory = self.graph if use_graph else torch.zeros_like(self.graph[:, :1])
+        mask = self.graph_mask if use_graph else torch.ones_like(self.graph_mask[:, :1])
+        update = None
+        if self.pose is not None and conditioning in {"full", "pose"}:
+            memory = torch.cat((memory, self.pose_tokens.to(memory.dtype)), dim=1)
+            mask = torch.cat((mask, self.pose.valid[:, None].expand(-1, 2)), dim=1)
+            update = self.pose_condition
+        return ActionContext(
+            self.visual,
+            self.visual_mask,
+            memory,
+            mask,
+            self.target_condition if use_graph else None,
+            update,
+        )
 
 
 class WISEVLA(nn.Module):
@@ -52,6 +88,8 @@ class WISEVLA(nn.Module):
             if config.action.target_reference_node_type is not None
             else None
         )
+        self.goal_head = GoalPoseHead(dim) if config.action.condition_on_pose else None
+        self.pose_encoder = GoalPoseEncoder(dim) if config.action.condition_on_pose else None
 
     def encode(self, vlm_inputs: dict, graph: GraphBatch) -> PolicyContext:
         features = self.backbone(vlm_inputs)
@@ -79,7 +117,11 @@ class WISEVLA(nn.Module):
                 target_condition = target_condition + self.relative_target_projection(
                     relative.to(dtype)
                 )
-        return PolicyContext(visual, features.mask, nodes, mask, targets, target_condition)
+        context = PolicyContext(visual, features.mask, nodes, mask, targets, target_condition)
+        if self.pose_encoder is not None and graph.metric_goal is not None:
+            context.pose = graph.metric_goal.features(graph, self.config.action.pose_scale)
+            context.pose_tokens, context.pose_condition = self.pose_encoder(context.pose)
+        return context
 
     def _valid_actions(self, actions, mask):
         expected = (actions.shape[0], self.config.action.horizon, self.config.action.dim)
@@ -141,7 +183,7 @@ class WISEVLA(nn.Module):
         clean, noise = torch.where(valid, actions, 0), torch.where(valid, noise, 0)
         # Rectified flow convention: t=0 Gaussian noise, t=1 demonstration action.
         noisy = (1 - time[:, None, None]) * noise + time[:, None, None] * clean
-        prediction = self.action_expert(noisy, time, state, context, valid)
+        prediction = self.action_expert(noisy, time, state, context.for_actions(), valid)
         flow_loss = (
             (prediction.float() - (clean - noise).float()).square() * valid
         ).sum() / valid.sum()
@@ -156,16 +198,25 @@ class WISEVLA(nn.Module):
             if labeled.any()
             else context.graph.sum() * 0
         )
+        goal_loss = flow_loss.new_zeros(())
+        if context.pose is not None and self.config.graph.goal_loss_weight > 0:
+            logits = self.goal_head(context.graph, context.graph_mask)
+            roles = context.pose.roles
+            goal_loss = F.cross_entropy(
+                logits.flatten(0, 1), roles.flatten(), reduction="sum"
+            ) / roles.ne(-100).sum().clamp_min(1)
         loss = (
             flow_loss
             + self.config.graph.relation_loss_weight * relation_loss
             + self.config.graph.target_loss_weight * target_loss
+            + self.config.graph.goal_loss_weight * goal_loss
         )
         return {
             "loss": loss,
             "flow_loss": flow_loss,
             "relation_loss": relation_loss,
             "target_loss": target_loss,
+            "goal_loss": goal_loss,
             "target_logits": context.target_logits,
         }
 
@@ -182,12 +233,44 @@ class WISEVLA(nn.Module):
         solver=None,
         generator=None,
         ablate_graph=False,
+        conditioning="full",
     ):
         """Encode observations once, integrate a velocity field, return normalized actions.
 
-        ablate_graph keeps the VLM input fixed and removes only the structured graph path.
-        Useful for evaluation; it is not classifier-free guidance.
+        ablate_graph removes every structured path, including graph-derived poses.
+        conditioning="pose" retains metric geometry without neural graph attention.
         """
+        if self.training:
+            raise RuntimeError("Call model.eval() before sampling actions")
+        if ablate_graph:
+            if conditioning != "full":
+                raise ValueError("Use either ablate_graph or conditioning")
+            conditioning = "none"
+        return self.sample_encoded(
+            self.encode(vlm_inputs, graph),
+            state,
+            noise=noise,
+            action_mask=action_mask,
+            steps=steps,
+            solver=solver,
+            generator=generator,
+            conditioning=conditioning,
+        )
+
+    @torch.no_grad()
+    def sample_encoded(
+        self,
+        observation: PolicyContext,
+        state,
+        *,
+        noise=None,
+        action_mask=None,
+        steps=None,
+        solver=None,
+        generator=None,
+        conditioning="full",
+    ):
+        """Reuse the same VLM/graph encoding across paired action-path ablations."""
         if self.training:
             raise RuntimeError("Call model.eval() before sampling actions")
         cfg = self.config.action
@@ -206,11 +289,7 @@ class WISEVLA(nn.Module):
         )
         valid = self._valid_actions(x, action_mask)
         x = torch.where(valid, x, 0)
-        context = self.encode(vlm_inputs, graph)
-        if ablate_graph:
-            context.graph = torch.zeros_like(context.graph[:, :1])
-            context.graph_mask = torch.ones_like(context.graph_mask[:, :1])
-            context.target_condition = None
+        context = observation.for_actions(conditioning)
         dt = 1.0 / steps
         for i in range(steps):
             time = torch.full((b,), i * dt, device=state.device)

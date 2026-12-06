@@ -11,6 +11,7 @@ model:
     relation_loss_weight: 0.0
     target_loss_weight: 0.25
   action:
+    condition_on_pose: false
     condition_on_target: true
     dim: 2
     state_dim: 2

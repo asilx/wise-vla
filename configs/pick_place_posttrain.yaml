@@ -11,6 +11,7 @@ model:
     relation_loss_weight: 0.0
     target_loss_weight: 0.25
   action:
+    condition_on_pose: false
     condition_on_target: true
     target_reference_node_type: 2
     dim: 3

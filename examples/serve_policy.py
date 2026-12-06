@@ -8,6 +8,7 @@ import threading
 
 from PIL import Image, UnidentifiedImageError
 
+from wise_vla import __version__
 from wise_vla.policy import WISEPolicy
 
 
@@ -22,7 +23,7 @@ def create_app(policy):
         graph: dict
         seed: int | None = None
 
-    app = FastAPI(title="WISE-VLA inference", version="0.1.0")
+    app = FastAPI(title="WISE-VLA inference", version=__version__)
     lock = threading.Lock()
 
     @app.get("/health")

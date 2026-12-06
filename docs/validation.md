@@ -1,5 +1,35 @@
 # Validation record
 
+## Metric object placement (2026-12-06)
+
+We trained two tiny policies (training seeds 42 and 43) for 3,000 AdamW updates each on the same 512 nominal demonstrations. Data seed 42 produced 256 training scenes and 16 validation scenes. Each scene had two opposite placement offsets for the same held part, matched fixture, top-down RGB rendering and instruction. The action is a base-frame translation and a spatial rotation vector in radians. Each replan predicts two actions and executes the first.
+
+The table pools **the same 64 held-out scenes × two commands × two policies**. Each row uses the same EMA weights and per-step seeds. Success requires final position error ≤10 mm **and** rotation error ≤5° after eight actions. Errors are mean Euclidean distance and mean shortest rotation angle, including failed trials.
+
+| Action conditioning and feedback | Successful trials | Position error (mm) | Rotation error (°) |
+|---|---:|---:|---:|
+| Full, explicit assignment | 256/256 | 2.98 | 1.34 |
+| Full, subject and fixture chosen by the role head | 256/256 | 2.98 | 1.34 |
+| Pose path only, geometry from the assignment | 256/256 | 3.52 | 1.38 |
+| Graph path only, numeric command removed | 0/256 | 118.15 | 47.41 |
+| Both structured paths removed | 0/256 | 107.21 | 37.67 |
+| Full, slip with visual correction | 256/256 | 3.79 | 1.31 |
+| Full, same slip without visual pose correction | 0/256 | 45.70 | 17.09 |
+
+The learned role head selected the correct subject and fixture in 256/256 commands without being given their IDs. When only the assignment edge changed in the initial graph, it selected the other fixture in 128/128 scene-policy checks. That second check measures grounding only. The numeric translation and rotation were supplied in both cases.
+
+The two commands are indistinguishable without the pose path. Each single-path ablation removes inputs from the same trained policy. The pose-only row still uses the assignment to compute geometry. These experiments establish use of numeric goals and a response to the directed edge. They do **not** establish a success-rate gain from neural graph attention over the pose-only path or from v2 over a separately trained v1.
+
+In disturbed trials the simulator changes the part-to-hand transform at tick 3 (zero-based). Four noiseless 3D point correspondences recover the object's pose on visible ticks. During occlusion at ticks 2 and 5 the tracker propagates the last observed attachment. The control withholds visual pose measurements from tick 3 onward while keeping the RGB visibility schedule and hand measurements unchanged. The contact model keeps the part grasped throughout. These results cover a kinematic task with known correspondence, structured commands and a randomly initialized frozen backbone. They provide no measurement of real perception, grasp acquisition, contact dynamics, language parsing or robot success.
+
+Run the [metric placement recipe](../README.md#train-six-degree-of-freedom-placement) with scene seed 42. For the second policy change only `training.seed` and `training.output_dir`. The evaluated checkpoint SHA-256 digests were `e77673d2fa6230158e780a5062ec7444001f1cc979b2bc8879f09256e2a99c8a` (42) and `8575af500c068943a1e9052bde69dc7f09693efd31aaa2c6ee4d72b0901bc4de` (43).
+
+### Qwen and checkpoint compatibility
+
+Separately, the full policy from `configs/qwen3_vl_2b.yaml` ran two CPU optimizer steps on synthetic data with the official frozen Qwen3-VL-2B-Instruct weights (revision `89644892e4d85e24eaac8bacfd4f463576704203`, bf16). It had 33,512,768 trainable parameters. Reloading the EMA checkpoint produced a finite `[16,7]` chunk. Changing only the metric command at fixed noise changed the actions. This is a software check. The rollout table above uses the tiny policy.
+
+A tiny checkpoint trained on the original `v1` commit `0e78e95` reproduced its saved actions bit for bit on the metric implementation. Starting a new training stage from that checkpoint also trained and reloaded the new heads.
+
 ## Sparse and revised work orders (2026-11-30)
 
 We tested whether a trained policy can use a tray assignment that an operator supplies once, then follow a correction while carrying the part. We reproduced the two tiny CPU policies from the pick-and-place recipe below with training seeds 42 and 43 and data seed 42. We held each policy's EMA weights fixed across all conditions. The comparison used 64 new test layouts (seed 20261130), both initial tray assignments and the same per-step action noise across conditions. Each table cell pools 128 trials per policy on those same layouts.

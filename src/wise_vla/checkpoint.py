@@ -102,30 +102,46 @@ def checkpoint_sha256(stream):
     return digest.hexdigest()
 
 
+def checkpoint_config(payload):
+    # A missing key in an archived v1 payload must not enable untrained heads.
+    saved = payload["config"]
+    return WISEConfig(**{**saved, "action": {"condition_on_pose": False, **saved["action"]}})
+
+
 def check_model_config(config, payload, *, new_stage=False):
-    saved = WISEConfig(**payload["config"])
+    saved = checkpoint_config(payload)
+    upgrade = new_stage and config.action.condition_on_pose and not saved.action.condition_on_pose
+    if upgrade:
+        saved.action.condition_on_pose = True
+        saved.action.pose_scale = config.action.pose_scale
     if new_stage:
         # A new dataset may have different graph supervision coverage.
         saved.graph.relation_loss_weight = config.graph.relation_loss_weight
         saved.graph.target_loss_weight = config.graph.target_loss_weight
+        saved.graph.goal_loss_weight = config.graph.goal_loss_weight
         saved.graph.relation_mask_probability = config.graph.relation_mask_probability
     if config != saved:
         raise ValueError("Checkpoint/model configuration mismatch")
+    return upgrade
 
 
 def restore_weights(model, payload, *, use_ema=False, new_stage=False):
-    check_model_config(model.config, payload, new_stage=new_stage)
+    upgrade = check_model_config(model.config, payload, new_stage=new_stage)
+    added = {
+        name
+        for name in model.state_dict()
+        if upgrade and name.startswith(("pose_encoder.", "goal_head."))
+    }
     incompat = model.load_state_dict(payload["model"], strict=False)
     allowed_missing = {name for name in model.state_dict() if name.startswith("backbone.")}
     missing = set(incompat.missing_keys)
-    if incompat.unexpected_keys or (
-        missing and not (payload["excluded_frozen_backbone"] and missing == allowed_missing)
-    ):
+    expected = added | (allowed_missing if payload["excluded_frozen_backbone"] else set())
+    if incompat.unexpected_keys or missing != expected:
         raise ValueError(f"Incompatible checkpoint keys: {incompat}")
     if use_ema and payload["ema"] is not None:
         parameters = dict(model.named_parameters())
         expected = {name for name, parameter in parameters.items() if parameter.requires_grad}
-        if set(payload["ema"]) != expected:
+        if set(payload["ema"]) != expected - added:
             raise ValueError("EMA parameter set mismatch")
         with torch.no_grad():
             for name, value in payload["ema"].items():
@@ -134,6 +150,6 @@ def restore_weights(model, payload, *, use_ema=False, new_stage=False):
 
 def load_policy_model(path, device="cpu", *, use_ema=True):
     payload = read_checkpoint(path)
-    model = WISEVLA(WISEConfig(**payload["config"])).to(device)
+    model = WISEVLA(checkpoint_config(payload)).to(device)
     restore_weights(model, payload, use_ema=use_ema)
     return model.eval(), NormalizationStats(**payload["normalization"])

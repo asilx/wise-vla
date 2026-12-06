@@ -2,7 +2,9 @@
 
 **World-Informed Structured Embodied Vision-Language-Action** — a PyTorch policy for Grounded Forge.
 
-WISE-VLA combines a **pretrained Qwen3-VL** vision-language backbone, a **typed, directed knowledge-graph transformer**, and a **continuous flow-matching action expert**. The action expert and graph layers are implemented here from scratch. No pretrained VLA policy is wrapped or reused.
+WISE-VLA combines **pretrained Qwen3-VL**, a **directed knowledge graph** and a **flow-matching action expert**. For a command such as “align this part 3 cm above its assigned fixture,” the graph resolves the assignment. Before each action chunk, the policy recomputes how far the part must still move and turn.
+
+**`main` (0.2.0)** includes an independent PyTorch adaptation of [Metric-VLA](https://arxiv.org/abs/2611.37830). The [`v1` branch](https://github.com/asilx/wise-vla/tree/v1) preserves the original architecture. [Read the metric guide](docs/metric-pose.md) for the input format, equations, code walkthrough and checkpoint migration.
 
 This repository contains a trainable research implementation, a complete dataset-to-inference workflow, tests, and a runnable CPU demo. **It does not contain trained robot-policy weights or measured robot success rates.** The offline `tiny` backbone is randomly initialized and exists for software validation only.
 
@@ -11,19 +13,25 @@ This repository contains a trainable research implementation, a complete dataset
 ```mermaid
 flowchart TD
     O["Camera images + instruction"] --> V["Pretrained Qwen3-VL"]
-    W["Grounded objects + directed relations"] --> G["Relation-aware graph transformer"]
+    W["Object poses and directed relations"] --> G["Graph transformer"]
+    W --> R["Resolve command and remaining motion"]
+    G -->|"Optional role prediction"| R
+    L["Requested distance and orientation"] --> R
     V -->|"Visual context + label embeddings"| G
     V --> A["Flow-matching action transformer"]
-    G -->|"Graph cross-attention in every block"| A
+    G -->|"Graph tokens"| A
+    R -->|"Two pose tokens and modulation"| A
     S["Robot state + noisy action chunk + time"] --> A
     A --> C["Continuous action chunk"]
+    C -->|"Execute prefix and re-observe"| W
 ```
 
 - Multi-camera RGB and language are encoded by Qwen3-VL. Its weights are frozen by default.
 - Nodes carry geometry, object type, confidence, age, a bounding box, and semantic label embeddings from the VLM's token embedding table.
 - Each graph block uses forward/reverse relation attention biases, typed relation messages, and visual cross-attention. Multiple predicates can connect the same ordered pair.
 - Every action block directly cross-attends to graph tokens and VLM tokens. Action attention uses RoPE, QK normalization, RMSNorm, SwiGLU, and time/state conditioning with adaptive modulation. The optional `model.action.condition_on_target` path also conditions each action on the numeric attributes of the predicted target.
-- Training combines masked conditional flow matching, masked relation reconstruction, and optional target-object supervision.
+- A metric command supplies an absolute pose or an offset from a graph reference. The current object pose and residual become attention tokens. The residual also modulates every action block. Metric inputs are optional per observation.
+- Training combines conditional flow matching with optional relation, immediate-target and goal-role supervision.
 - Inference encodes the observation once per chunk and integrates the velocity field with Euler or Heun steps. A policy wrapper supports receding-horizon execution and replans when the graph or instruction changes.
 
 See [architecture and equations](docs/architecture.md), [data format](docs/data.md), and [training](docs/training.md).
@@ -52,6 +60,20 @@ python examples/infer_episode.py \
   --checkpoint runs/demo/checkpoints/latest.pt \
   --manifest runs/demo/manifest.json --frames 5
 ```
+
+## Train six-degree-of-freedom placement
+
+This CPU experiment starts with the part already held. Two commands share each starting scene, image, work order and instruction. They request opposite translations and rotations in the assigned fixture's frame. Rollouts measure terminal pose error and include an in-hand slip with brief occlusions.
+
+```bash
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+wise-vla-metric-place generate --output runs/metric-place/data
+wise-vla-train --config configs/metric_place.yaml
+wise-vla-metric-place evaluate --checkpoint runs/metric-place/policy/latest.pt \
+  --scenes 64 --split test --output runs/metric-place/rollouts.json
+```
+
+Two tiny policies trained on nominal demonstrations averaged **2.98 mm and 1.34°** terminal error over 256 nominal trials. The benchmark uses simulated geometry and structured numeric commands. [Results, ablations and limits](docs/validation.md#metric-object-placement-2026-12-06)
 
 ## Measure graph use in closed loop
 
@@ -207,6 +229,7 @@ Graph topology, typed predicates, node attributes, and label embeddings particip
 | Included | Requires further work/data |
 |---|---|
 | VLM integration and trainable graph/action network | Training graph/action weights on robot demonstrations |
+| Metric pose tokens, learned graph roles and tracking from correspondences or measured poses | Free-form numeric instruction parsing, visual detection, matching and calibration |
 | LeRobot v3.0 import, frame-aligned graph annotations, masks, training-only statistics | Collecting grounded annotations for a target task |
 | AdamW, accumulation, bf16 AMP, DDP, EMA, resumable checkpoints | GPU throughput/memory profiling and large-scale training |
 | Offline imitation metrics, planar reaching, kitting and slip-recovery rollouts | Manipulation success and recovery with physical contact dynamics or a robot |
@@ -222,6 +245,9 @@ See [validation record](docs/validation.md) for exactly what has been executed. 
 | `src/wise_vla/graph.py` | Graph schema/tensorization and timestamped world-state store |
 | `src/wise_vla/task_memory.py` | Work-order revisions, retractions and merging remembered facts with tracker observations |
 | `src/wise_vla/nn/graph_encoder.py` | Directed relational attention and graph auxiliary heads |
+| `src/wise_vla/geometry.py` and `metric.py` | Rigid transforms, command validation, reference resolution and pose features |
+| `src/wise_vla/nn/pose_encoder.py` | Subject and anchor prediction, pose tokens and residual modulation |
+| `src/wise_vla/tracking.py` | Rigid alignment of matched 3D points and gripper-based propagation |
 | `src/wise_vla/nn/action_expert.py` | Continuous action transformer |
 | `src/wise_vla/model.py` | Policy composition, losses, flow integration |
 | `src/wise_vla/data/lerobot.py` | Importing LeRobot v3.0 recordings and frame-indexed graph snapshots |
@@ -232,12 +258,14 @@ See [validation record](docs/validation.md) for exactly what has been executed. 
 | `src/wise_vla/policy.py` | Denormalization and action queue |
 | `src/wise_vla/evaluate.py` | Held-out imitation metrics and graph ablation |
 | `src/wise_vla/pick_place.py` | Grasp and release dynamics, expert recovery datasets and paired closed-loop evaluation |
+| `src/wise_vla/metric_place.py` | Six-DoF demonstrations, slip, occlusion and paired terminal-pose evaluation |
 
 ## References and provenance
 
 This is an independent implementation. Architectural ingredients are established techniques; this repository makes no state-of-the-art or novelty claim.
 
 - [Qwen3-VL model card](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct)
+- [Li et al., Metric-VLA: Closing the Loop Between 3D Object Pose and Action](https://arxiv.org/abs/2611.37830)
 - [Transformers Qwen3-VL API](https://huggingface.co/docs/transformers/v4.57.0/en/model_doc/qwen3_vl)
 - [π0: A Vision-Language-Action Flow Model for General Robot Control](https://www.physicalintelligence.company/download/pi0.pdf)
 

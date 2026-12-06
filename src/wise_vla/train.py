@@ -306,7 +306,7 @@ def run_training(
             if not finite:
                 raise FloatingPointError("Non-finite training loss")
             loss.backward()
-            for key in ("loss", "flow_loss", "relation_loss", "target_loss"):
+            for key in ("loss", "flow_loss", "relation_loss", "target_loss", "goal_loss"):
                 metrics[key] = metrics.get(key, 0) + result[key].detach() / train.grad_accumulation
         grad_norm = torch.nn.utils.clip_grad_norm_(
             parameters, train.grad_clip, error_if_nonfinite=True

@@ -7,9 +7,12 @@ For both stages, collect **action-labelled robot episodes**. At each control tic
 | What to cover | Task families, object identities, layouts, instructions, camera conditions and starting poses. Include both goals when a relation changes which object to approach. | The deployment robot, tool, cameras, control rate and task distribution. Include typical runs and specific states where the deployed policy struggles. |
 | Where the actions come from | Timestamped teleoperation, kinesthetic demonstrations converted to controller commands, or a simulator expert. Match the control schema across sources. | Target-task demonstrations, contiguous expert takeovers on learner rollouts, and retained nominal demonstrations. Keep the originating rollout and intervention time. |
 | What graph to supply | Entities and directed relations available to the policy at each tick, with a consistent vocabulary. Annotate the active target when known. | Recreate the deployment graph source, including its latency, missing nodes and stale observations. Have an expert label the intended target separately when available. |
+| Metric placement | Vary distances, orientations, object identities and graph assignments independently. Pair distinct commands from the same initial pose and record each commanded transform before acting. | Include measured hand poses, contact, occlusions, slip and task revisions with expert corrections. Retain the original goal through recovery unless the operator changes it. |
 | What to hold out | Whole recording sessions, layouts, object sets or sites representative of the intended generalization claim. | Reserve target-domain sessions and paired nominal/disturbed trials before collecting corrections. Also retain a pre-training evaluation set to measure forgetting. |
 
 ## One observation becomes one training sample
+
+For metric training, include [`graph.metric_goal`](metric-pose.md) alongside fresh base-frame object measurements. Use the same axes, metre scale and xyzw ordering in both stages. Keep the intent fixed across a start-relative move. Split episodes at command changes so a chunk cannot cross two goals. Reserve achieved terminal poses for scoring. If a command or observation is unavailable at decision time, omit the metric input on that row. Record the missingness and tracker source separately for later analysis.
 
 Use a schema-version-1 manifest. Paths in it are relative to the dataset root. Every episode directory contains one row per command in each of the following files.
 

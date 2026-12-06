@@ -119,6 +119,7 @@ def source(tmp_path):
 
 
 def test_frame_alignment_and_graphs_reach_policy(source, tmp_path, config, snapshot):
+    snapshot["metric_goal"] = {"object_id": "cube", "anchor_id": "tray"}
     annotations = tmp_path / "graphs"
     annotations.mkdir()
     (annotations / "episode_000001.jsonl").write_text(
@@ -155,6 +156,7 @@ def test_frame_alignment_and_graphs_reach_policy(source, tmp_path, config, snaps
     assert batch["vlm_inputs"]["view_mask"].tolist() == [[True] * 3] * 2
     assert batch["graph"].node_mask.sum(1).tolist() == [0, 2]
     assert batch["graph"].target.tolist() == [-100, 0]
+    assert batch["graph"].metric_goal.subject.tolist() == [-1, 0]
     assert batch["actions"].shape == (2, 3, 1)
 
 

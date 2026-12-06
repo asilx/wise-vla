@@ -68,7 +68,9 @@ def make_demo_dataset(root, *, episodes=4, length=12, seed=42):
                 {
                     "instruction": "Move the red cube to the blue tray.",
                     "images": {"front": filename},
-                    "graph": world.snapshot(t, target_id="cube"),
+                    "graph": world.snapshot(
+                        t, target_id="cube", metric_goal={"object_id": "cube", "anchor_id": "tray"}
+                    ),
                 }
             )
         (directory / "observations.jsonl").write_text(

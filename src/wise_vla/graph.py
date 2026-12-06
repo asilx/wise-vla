@@ -8,6 +8,7 @@ import torch
 from torch import Tensor
 
 from .config import GraphConfig
+from .metric import MetricGoalBatch
 
 
 def _node_type_index(uid, value) -> int:
@@ -26,10 +27,12 @@ class GraphBatch:
     target: Tensor  # B; -100 if no target supervision
     labels: list[list[str]]
     node_ids: list[list[str]]
+    metric_goal: MetricGoalBatch | None = None
 
     def to(self, device):
         return replace(
             self,
+            metric_goal=None if self.metric_goal is None else self.metric_goal.to(device),
             **{
                 name: getattr(self, name).to(device)
                 for name in ("features", "node_types", "node_mask", "edges", "target")
@@ -101,7 +104,9 @@ class GraphTensorizer:
                 targets[row] = ids[uid]
             labels.append(row_labels)
             node_ids.append(row_ids)
-        return GraphBatch(features, types, mask, edges, targets, labels, node_ids)
+        batch = GraphBatch(features, types, mask, edges, targets, labels, node_ids)
+        batch.metric_goal = MetricGoalBatch.parse(snapshots, batch, self.relation_ids)
+        return batch
 
 
 def _finite_timestamp(value: float) -> float:
@@ -186,7 +191,7 @@ class WorldGraph:
     def remove_relation(self, source, relation, target):
         self.edges.pop((str(source), str(target), relation), None)
 
-    def snapshot(self, timestamp: float, target_id: str | None = None):
+    def snapshot(self, timestamp: float, target_id: str | None = None, *, metric_goal=None):
         timestamp = _finite_timestamp(timestamp)
         nodes = []
         for node in self.nodes.values():
@@ -209,6 +214,8 @@ class WorldGraph:
             and 0 <= timestamp - edge["timestamp"] <= self.max_age
         ]
         result = {"nodes": nodes, "edges": edges}
+        if metric_goal is not None:
+            result["metric_goal"] = metric_goal
         if target_id is not None:
             if target_id not in valid:
                 raise ValueError("Target is missing or stale")

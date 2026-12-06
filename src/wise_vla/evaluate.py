@@ -32,24 +32,34 @@ def evaluate(model, dataset, stats, *, batch_size=4, seed=42, max_batches=None, 
         "graph_effect_squared": 0.0,
     }
     count, examples, correct, labeled = 0, 0, 0, 0
+    metric_examples, metric_values = 0, 0
+    metric_errors = dict.fromkeys(("full", "graph", "pose", "none"), 0.0)
     for batch in islice(loader, max_batches):
         batch = batch_to(batch, device)
         targets, valid = batch["actions"], batch["action_mask"]
         noise = torch.randn(targets.shape, device=device, generator=generator)
-        inputs = {key: batch[key] for key in ("vlm_inputs", "graph", "state")}
-        predicted = model.sample_actions(**inputs, noise=noise, action_mask=valid)
+        context = model.encode(batch["vlm_inputs"], batch["graph"])
+        inputs = dict(observation=context, state=batch["state"], noise=noise, action_mask=valid)
+        predicted = model.sample_encoded(**inputs)
         totals["squared_error_normalized"] += float(((predicted - targets).square() * valid).sum())
         physical = stats.denormalize_action(predicted) - stats.denormalize_action(targets)
         totals["absolute_error_physical"] += float((physical.abs() * valid).sum())
         if ablations:
-            ablated = model.sample_actions(
-                **inputs, noise=noise, action_mask=valid, ablate_graph=True
-            )
+            ablated = model.sample_encoded(**inputs, conditioning="none")
             totals["ablated_squared_error_normalized"] += float(
                 ((ablated - targets).square() * valid).sum()
             )
             totals["graph_effect_squared"] += float(((ablated - predicted).square() * valid).sum())
-        context = model.encode(batch["vlm_inputs"], batch["graph"])
+        if context.pose is not None:
+            metric_examples += int(context.pose.valid.sum())
+            if ablations:
+                metric_mask = valid & context.pose.valid[:, None, None]
+                metric_values += int(metric_mask.sum())
+                predictions = {"full": predicted, "none": ablated}
+                for mode in ("graph", "pose"):
+                    predictions[mode] = model.sample_encoded(**inputs, conditioning=mode)
+                for mode, estimate in predictions.items():
+                    metric_errors[mode] += float(((estimate - targets).square() * metric_mask).sum())
         has_target = batch["graph"].target.ne(-100)
         correct += int(
             (
@@ -68,6 +78,7 @@ def evaluate(model, dataset, stats, *, batch_size=4, seed=42, max_batches=None, 
         "physical_action_mae": totals["absolute_error_physical"] / count,
         "target_accuracy": correct / labeled if labeled else None,
         "target_labeled_examples": labeled,
+        "metric_goal_examples": metric_examples,
         "task_success_rate": None,
         "note": "Offline imitation metrics; physical MAE mixes configured action units. No rollout success measured.",
     }
@@ -76,6 +87,10 @@ def evaluate(model, dataset, stats, *, batch_size=4, seed=42, max_batches=None, 
             ablated_graph_normalized_mse=totals["ablated_squared_error_normalized"] / count,
             paired_graph_effect_mse=totals["graph_effect_squared"] / count,
         )
+        if metric_values:
+            result["metric_goal_normalized_mse"] = {
+                mode: total / metric_values for mode, total in metric_errors.items()
+            }
     return result
 
 

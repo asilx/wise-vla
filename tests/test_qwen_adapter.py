@@ -66,7 +66,9 @@ def qwen_inputs(batch):
 
 
 @pytest.mark.parametrize("frozen", [True, False])
-def test_real_qwen_multimodal_forward_backward(config, batch, frozen):
+def test_real_qwen_multimodal_forward_backward(config, batch, snapshot, frozen):
+    snapshot["metric_goal"] = {"object_id": "cube", "anchor_id": "tray"}
+    batch["graph"] = GraphTensorizer(config.graph)([snapshot, snapshot])
     backbone_model = transformers.Qwen3VLModel(qwen_config())
     config.vlm = VLMConfig(backend="qwen3_vl", dtype="float32", frozen=frozen)
     backbone = Qwen3VLBackbone(config.vlm, model=backbone_model)
@@ -79,6 +81,8 @@ def test_real_qwen_multimodal_forward_backward(config, batch, frozen):
     output["loss"].backward()
     assert torch.isfinite(output["loss"])
     assert model.visual_projection[0].weight.grad.abs().sum() > 0
+    assert model.pose_encoder.modulation[0].weight.grad.abs().sum() > 0
+    assert model.goal_head.readout[-1].weight.grad.abs().sum() > 0
     if frozen:
         assert all(p.grad is None for p in backbone_model.parameters())
     else:
@@ -120,6 +124,7 @@ def test_official_processor_with_reduced_qwen(config, samples):
         max_pixels=4096,
     )
     samples[0]["images"]["wrist"] = samples[0]["images"]["front"]
+    samples[0]["graph"]["metric_goal"] = {"object_id": "cube", "anchor_id": "tray"}
     samples[1]["instruction"] = "Move cube."
     samples[1]["graph"] = {"nodes": [], "edges": []}
     graph = GraphTensorizer(config.graph)([s["graph"] for s in samples])
@@ -148,9 +153,10 @@ def test_cached_pretrained_qwen_with_processor(config, samples):
     config.vlm = VLMConfig(
         backend="qwen3_vl",
         local_files_only=True,
-        dtype="bfloat16" if device == "cuda" else "float32",
+        dtype="bfloat16",
     )
     model = WISEVLA(config).to(device).eval()
+    samples[0]["graph"]["metric_goal"] = {"object_id": "cube", "anchor_id": "tray"}
     graph = GraphTensorizer(config.graph)([s["graph"] for s in samples])
     inputs = ObservationProcessor(config)(samples, graph)
     inputs = {k: v.to(device) for k, v in inputs.items()}

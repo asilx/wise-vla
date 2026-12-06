@@ -39,13 +39,16 @@ One observation line, shown pretty-printed for readability:
     "edges": [
       {"source": "cube_1", "target": "tray_1", "relation": "near", "confidence": 0.9}
     ],
-    "target_id": "cube_1"
+    "target_id": "cube_1",
+    "metric_goal": {"object_id": "cube_1", "anchor_id": "tray_1", "position": [0, 0, 0.02]}
   },
   "action_dim_mask": [true, true, true, true, true, true, true]
 }
 ```
 
 `graph` may instead be a relative path to a JSON snapshot. Missing `graph` means an empty graph. `target_id` is optional **training supervision**, not a required inference input. `action_dim_mask` is optional; it specifies valid action dimensions at this timestep. The loader gathers these masks for each future step in a chunk and masks the episode tail. Every sample must retain at least one valid action.
+
+The optional `metric_goal` is an **online command**. Here it asks for a cube position 2 cm along the tray's local z axis, with orientation unconstrained. Include the command on each relevant observation and update the measured node poses over time. Absolute goals, relation-bound references and xyzw orientation constraints use the [same metric schema](metric-pose.md#what-to-pass-in-each-observation). Keep final measured outcomes separate from commands.
 
 ## Numeric node features
 

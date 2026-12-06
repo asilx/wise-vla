@@ -64,6 +64,8 @@ class ActionExpert(nn.Module):
         condition = self.time(t) + self.state_in(state)
         if context.target_condition is not None:
             condition = condition + context.target_condition
+        if context.pose_condition is not None:
+            condition = condition + context.pose_condition
         # Preserve a direct conditioning path even at zero-initialized AdaLN modulation.
         x = x + condition[:, None]
         step_mask = valid.any(-1)
@@ -73,8 +75,8 @@ class ActionExpert(nn.Module):
                 condition,
                 context.visual,
                 context.visual_mask,
-                context.graph,
-                context.graph_mask,
+                context.action_memory,
+                context.action_memory_mask,
                 step_mask,
             )
         return self.out(self.norm(x)).masked_fill(~valid, 0)

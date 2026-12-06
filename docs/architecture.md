@@ -30,7 +30,7 @@ Bounding boxes are numeric grounding cues, and graph queries cross-attend to the
 
 ## Action expert
 
-The trainable action expert receives normalized robot state `s`, noisy action chunk `xt`, time `t`, VLM tokens `V`, and graph tokens `G`.
+The trainable action expert receives normalized robot state `s`, noisy action chunk `xt`, time `t`, VLM tokens `V`, and graph tokens `G`. For a metric command, WISE appends current-pose and goal-residual tokens to the graph attention memory. A third projection of the residual shifts the time/state conditioning of every block. This happens after graph encoding, so graph prediction heads cannot read the command labels. [Metric features, frames and feedback](metric-pose.md)
 
 Each block has:
 
@@ -46,12 +46,12 @@ With `model.action.condition_on_target: true`, the target head supplies an addit
 
 ```text
 target_condition = W · Σᵢ pᵢ fᵢ
-condition = time_embedding(t) + state_embedding(s) + target_condition
+condition = time_embedding(t) + state_embedding(s) + target_condition + pose_condition
 ```
 
 The encoder computes the target vector once per observation. Every timestep in the action chunk receives it, both at the input and through the blocks' adaptive modulation. An empty graph contributes exactly zero. If several nodes have appreciable probability, their attributes contribute in proportion to their scores. Flow-loss gradients reach the target selector through these probabilities even on examples without a target label. The optional `target_id` supervises the classification loss only.
 
-The flag defaults to `false`, which preserves the original network and its checkpoint parameter names. Full graph ablation in the offline evaluator disables both graph-token attention input and the target vector. The closed-loop reach benchmark's `no_edges` condition instead recomputes the prediction with all nodes present and their relations removed.
+The target flag defaults to `false`. Full graph ablation removes neural graph attention, the target vector, pose tokens and residual modulation. The offline evaluator also measures each path separately when metric commands are present. The closed-loop reach benchmark's `no_edges` condition recomputes the prediction with all nodes present and their relations removed.
 
 For tasks with a tracked gripper, `model.action.target_reference_node_type` can name the type of the reference node. With target conditioning enabled and exactly one observed reference of that type, the policy subtracts its xyz position from the predicted target's probability-weighted xyz position. A bias-free linear layer projects `[dx, dy, dz, distance]` into the action context. Both positions use the graph's common coordinate frame. This gives the action expert a direct measure of how far it must travel before contact. Missing or ambiguous references contribute a zero vector. The option defaults to `null` and older checkpoints use their original weights.
 
@@ -73,7 +73,9 @@ Inference starts from Gaussian noise and numerically integrates toward `t=1`. Eu
 
 The total objective is:
 
-`L = Lflow + λrel Lrel + λtarget Ltarget`.
+`L = Lflow + λrel Lrel + λtarget Ltarget + λgoal Lgoal`.
+
+`Lgoal` is mean cross entropy for the commanded object's index and, when present, the anchor's index. The VLM-conditioned graph nodes supply the two sets of logits. Without a metric command, or when its defining relation is masked, this sample contributes no goal loss. Role selection at command time is discrete. Flow gradients train the pose projections and graph/action network, while `Lgoal` trains the role readout.
 
 During training, random unordered node pairs are selected. Both directed edge vectors for those pairs are zeroed before graph encoding. A directed pair head reconstructs all predicates for hidden pairs using binary cross entropy, with supplied confidence values as soft targets. **Unannotated relations are treated as negative for this auxiliary loss.** For incomplete/open-world annotations, set `relation_loss_weight: 0` until an appropriate known-label mask is supplied by a future dataset extension. Setting the weight to zero also disables relation corruption.
 

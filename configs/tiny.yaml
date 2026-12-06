@@ -9,6 +9,7 @@ model:
     layers: 2
     max_nodes: 16
   action:
+    condition_on_pose: true
     dim: 7
     state_dim: 7
     horizon: 8

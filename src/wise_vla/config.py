@@ -1,5 +1,6 @@
 """Strict, serializable configuration; unknown keys are errors."""
 
+import math
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -41,6 +42,7 @@ class GraphConfig:
     relation_loss_weight: float = 0.1
     target_loss_weight: float = 0.1
     relation_mask_probability: float = 0.15
+    goal_loss_weight: float = 0.1
 
 
 @dataclass
@@ -55,6 +57,8 @@ class ActionConfig:
     time_sampling: str = "logit_normal"
     condition_on_target: bool = False
     target_reference_node_type: int | None = None
+    condition_on_pose: bool = True
+    pose_scale: float = 0.1  # metres
 
 
 @dataclass
@@ -104,6 +108,12 @@ class WISEConfig:
             raise ValueError("time_sampling must be uniform or logit_normal")
         if not isinstance(self.action.condition_on_target, bool):
             raise ValueError("condition_on_target must be a boolean")
+        if not isinstance(self.action.condition_on_pose, bool):
+            raise ValueError("condition_on_pose must be a boolean")
+        if not math.isfinite(self.action.pose_scale) or self.action.pose_scale <= 0:
+            raise ValueError("pose_scale must be finite and positive")
+        if not math.isfinite(self.graph.goal_loss_weight) or self.graph.goal_loss_weight < 0:
+            raise ValueError("goal_loss_weight must be finite and nonnegative")
         reference = self.action.target_reference_node_type
         if reference is not None and (
             type(reference) is not int

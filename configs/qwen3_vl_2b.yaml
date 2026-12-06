@@ -20,6 +20,8 @@ model:
     target_loss_weight: 0.1
     relation_mask_probability: 0.15
   action:
+    condition_on_pose: true
+    pose_scale: 0.1  # metres
     dim: 7
     state_dim: 7
     horizon: 16
