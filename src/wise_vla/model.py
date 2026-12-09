@@ -93,6 +93,12 @@ class WISEVLA(nn.Module):
 
     def encode(self, vlm_inputs: dict, graph: GraphBatch) -> PolicyContext:
         features = self.backbone(vlm_inputs)
+        if (
+            features.tokens.shape[0] != graph.node_mask.shape[0]
+            or features.mask.shape != features.tokens.shape[:2]
+            or features.node_semantics.shape[:2] != graph.node_mask.shape
+        ):
+            raise ValueError("VLM tokens, attention masks and node labels must match the graph batch")
         dtype = self.visual_projection[0].weight.dtype
         visual = self.visual_projection(features.tokens.to(dtype))
         semantics = self.semantic_projection(features.node_semantics.to(dtype))
@@ -123,20 +129,20 @@ class WISEVLA(nn.Module):
             context.pose_tokens, context.pose_condition = self.pose_encoder(context.pose)
         return context
 
-    def _valid_actions(self, actions, mask):
-        expected = (actions.shape[0], self.config.action.horizon, self.config.action.dim)
+    def _valid_actions(self, actions, mask, batch_size, *, name="actions"):
+        expected = (batch_size, self.config.action.horizon, self.config.action.dim)
         if actions.shape != expected:
-            raise ValueError(f"Expected actions {expected}, got {tuple(actions.shape)}")
+            raise ValueError(f"Expected {name} with shape {expected}, got {tuple(actions.shape)}")
         if mask is None:
             mask = torch.ones_like(actions, dtype=torch.bool)
-        elif mask.ndim == 2:
+        elif mask.shape == expected[:2]:
             mask = mask[..., None].expand_as(actions)
         if mask.shape != actions.shape or mask.dtype != torch.bool:
             raise ValueError("action_mask must be bool [B,H] or [B,H,A]")
         if not mask.flatten(1).any(1).all():
             raise ValueError("Every sample needs at least one valid action")
         if not torch.isfinite(actions[mask]).all():
-            raise ValueError("Non-finite valid actions")
+            raise ValueError(f"Non-finite {name} at valid action positions")
         return mask
 
     def forward(
@@ -151,8 +157,8 @@ class WISEVLA(nn.Module):
         time: Tensor | None = None,
         mask_relations: bool = True,
     ):
-        valid = self._valid_actions(actions, action_mask)
-        b = actions.shape[0]
+        b = graph.node_mask.shape[0]
+        valid = self._valid_actions(actions, action_mask, b)
         if state.shape != (b, self.config.action.state_dim) or not torch.isfinite(state).all():
             raise ValueError("Invalid proprioceptive state")
         pair_mask = graph.node_mask[:, :, None] & graph.node_mask[:, None, :]
@@ -278,16 +284,16 @@ class WISEVLA(nn.Module):
         solver = cfg.solver if solver is None else solver
         if not isinstance(steps, int) or steps < 1 or solver not in {"euler", "heun"}:
             raise ValueError("Invalid integration steps or solver")
-        if state.ndim != 2 or state.shape[1] != cfg.state_dim or not torch.isfinite(state).all():
+        b = observation.visual.shape[0]
+        if state.shape != (b, cfg.state_dim) or not torch.isfinite(state).all():
             raise ValueError("Invalid proprioceptive state")
-        b = state.shape[0]
         shape = (b, cfg.horizon, cfg.dim)
         x = (
             torch.randn(shape, device=state.device, generator=generator)
             if noise is None
             else noise.clone()
         )
-        valid = self._valid_actions(x, action_mask)
+        valid = self._valid_actions(x, action_mask, b, name="noise")
         x = torch.where(valid, x, 0)
         context = observation.for_actions(conditioning)
         dt = 1.0 / steps

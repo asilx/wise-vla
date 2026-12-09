@@ -5,6 +5,7 @@ import torch
 from torch import nn
 
 from wise_vla.config import WISEConfig
+from wise_vla.data.dataset import PolicyCollator
 
 
 def test_flow_gradients_reach_graph_and_expert_not_frozen_vlm(model, batch):
@@ -100,6 +101,52 @@ def test_seeded_sampling_and_validation(model, batch):
         model.sample_actions(**inputs, steps=0)
     with pytest.raises(ValueError, match="valid action"):
         model(**{**batch, "action_mask": torch.zeros_like(batch["action_mask"])})
+
+
+def test_cached_metric_observations_require_one_state_and_noise_chunk_per_example(
+    model, config, samples
+):
+    for sample in samples:
+        sample["graph"]["metric_goal"] = {"object_id": "cube", "anchor_id": "tray"}
+    batch = PolicyCollator(config)(samples)
+    model.eval()
+    encoded = model.encode(batch["vlm_inputs"], batch["graph"])
+    state, noise = batch["state"], torch.zeros_like(batch["actions"])
+    with pytest.raises(ValueError, match="state"):
+        model.sample_encoded(encoded, state[:1], steps=1)
+    with pytest.raises(ValueError, match="noise"):
+        model.sample_encoded(encoded, state, noise=noise[:1], steps=1)
+
+
+def test_encode_rejects_misaligned_observations_and_graph(model, config, samples):
+    collate = PolicyCollator(config)
+    batch = collate(samples)
+    single = collate(samples[:1])
+    with pytest.raises(ValueError, match="actions"):
+        model(**{**single, "graph": batch["graph"]})
+    with pytest.raises(ValueError, match="graph"):
+        model.encode(batch["vlm_inputs"], single["graph"])
+    for keys in (("node_input_ids", "node_attention_mask"), ("view_mask", "attention_mask")):
+        inputs = dict(batch["vlm_inputs"])
+        for key in keys:
+            inputs[key] = inputs[key][:1]
+        with pytest.raises(ValueError, match="graph"):
+            model.encode(inputs, batch["graph"])
+
+
+def test_timestep_mask_must_match_batch_and_horizon(model, batch):
+    model.eval()
+    inputs = {k: batch[k] for k in ("vlm_inputs", "graph", "state")}
+    noise = torch.zeros_like(batch["actions"])
+    mask = batch["action_mask"].any(-1)
+    mask[0, -1] = False
+    actual = model.sample_actions(**inputs, noise=noise, steps=1, action_mask=mask)
+    explicit = mask[..., None].expand_as(noise)
+    expected = model.sample_actions(**inputs, noise=noise, steps=1, action_mask=explicit)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    for invalid in (mask[:1], mask[:, :1]):
+        with pytest.raises(ValueError, match="action_mask"):
+            model(**{**batch, "action_mask": invalid})
 
 
 def test_config_strict_and_roundtrip(config, tmp_path):

@@ -219,11 +219,39 @@ def test_visual_alignment_accepts_planar_tracks_and_rejects_degeneracy_and_bad_f
     pose = fit_visual_pose(reference, measured)
     np.testing.assert_allclose(pose, [0.1, 0.4, 0.6, *Z90], atol=1e-6)
     assert fit_visual_pose(reference[:2], measured[:2]) is None
+    assert fit_visual_pose([], []) is None
+    assert fit_visual_pose(reference[:0], []) is None
+    with pytest.raises(ValueError, match="corresponding"):
+        fit_visual_pose([], measured[:1])
+    with pytest.raises(ValueError, match="corresponding"):
+        fit_visual_pose(np.empty((0, 2)), [])
     assert fit_visual_pose(reference[[0, 1, 3]], measured[[0, 1, 3]]) is None
     measured[2, 0] += 1
     assert fit_visual_pose(reference, measured) is None
     with pytest.raises(ValueError, match="corresponding"):
         fit_visual_pose(reference, measured[:3])
+
+
+def test_occlusion_expires_when_the_sensor_reuses_its_timestamp_buffer():
+    tracker = ObjectPoseTracker(max_occlusion=0.5)
+    clock = np.array(1.0)
+    tracker.update(timestamp=clock, holding=True, hand_pose=IDENTITY, visual_pose=IDENTITY)
+    clock[...] = 1.75
+    assert tracker.update(timestamp=clock, holding=True, hand_pose=IDENTITY) is None
+    clock[...] = 1.5
+    with pytest.raises(ValueError, match="timestamps"):
+        tracker.update(timestamp=clock, holding=True, hand_pose=IDENTITY)
+
+
+@pytest.mark.parametrize("scalar", [np.bool_, torch.tensor])
+def test_boolean_sensor_contact_supports_kinematics_and_release(scalar):
+    tracker = ObjectPoseTracker()
+    tracker.update(timestamp=0, holding=scalar(True), visual_pose=IDENTITY, hand_pose=IDENTITY)
+    assert tracker.update(timestamp=0.1, holding=scalar(True), hand_pose=IDENTITY) == list(IDENTITY)
+    assert tracker.update(timestamp=0.2, holding=scalar(False), hand_pose=IDENTITY) is None
+    for invalid in (1, np.array([True]), torch.tensor(1)):
+        with pytest.raises(ValueError, match="boolean contact"):
+            tracker.update(timestamp=0.3, holding=invalid)
 
 
 def test_learned_displacement_ignores_labels_and_needs_no_reference(model, samples):

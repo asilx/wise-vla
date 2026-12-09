@@ -11,15 +11,9 @@ import torch
 from .backbones import ObservationProcessor
 from .checkpoint import load_policy_model
 from .geometry import IDENTITY, displacement_goal, pose_from_parts
-from .graph import GraphTensorizer
+from .graph import GraphTensorizer, graph_json_default
 from .metric import pose_mask
 from .task_memory import TaskMemory
-
-
-def _numpy_to_json(value):
-    if isinstance(value, (np.ndarray, np.generic)):
-        return value.tolist()
-    raise TypeError(f"Unsupported graph value: {type(value).__name__}")
 
 
 @dataclass
@@ -185,7 +179,7 @@ class WISEPolicy:
         if task_memory is not None:
             graph = task_memory.overlay(graph)
         # Invalidate cached actions on any graph change, including geometry or stale-node removal.
-        encoded = json.dumps(graph, sort_keys=True, default=_numpy_to_json).encode()
+        encoded = json.dumps(graph, sort_keys=True, default=graph_json_default).encode()
         signature = hashlib.sha256(encoded).hexdigest()
         context = (instruction, signature, task_memory.scope if task_memory is not None else None)
         if force_replan or context != self.last_context:

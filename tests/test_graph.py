@@ -124,6 +124,27 @@ def test_tracker_numpy_values_produce_a_json_and_tensor_ready_snapshot(config):
     assert batch.edges[0, 0, 1, config.graph.relations.index("part_of")].item() == 0.5
 
 
+def test_snapshot_freezes_the_metric_command_for_each_observation(config):
+    world = WorldGraph()
+    world.upsert_node("part", label="part", node_type=1, position=(0, 0, 0), timestamp=0)
+    goal = {
+        "object_id": "part",
+        "position": np.array([0.05, 0, 0], np.float32),
+        "quaternion": [0, 0, 0, 1],
+    }
+    before = world.snapshot(0, metric_goal=goal)
+    goal["position"][0] = 0.10
+    goal["quaternion"][:] = [0, 0, 1, 0]
+    after = world.snapshot(1, metric_goal=goal)
+
+    assert before["metric_goal"]["position"][0] == pytest.approx(0.05)
+    assert before["metric_goal"]["quaternion"] == [0, 0, 0, 1]
+    recorded = json.loads(json.dumps([before, after], allow_nan=False))
+    batch = GraphTensorizer(config.graph)(recorded)
+    assert batch.metric_goal.pose[:, 0].tolist() == pytest.approx([0.05, 0.10])
+    assert batch.metric_goal.pose[:, 3:].tolist() == [[0, 0, 0, 1], [0, 0, 1, 0]]
+
+
 @pytest.mark.parametrize("bad_time", [float("nan"), float("inf"), float("-inf")])
 def test_invalid_tracker_times_preserve_last_observation(bad_time):
     world = WorldGraph()

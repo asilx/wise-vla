@@ -2,6 +2,7 @@
 
 import math
 
+import numpy as np
 import torch
 
 from .geometry import checked_pose, compose, inverse, rotate
@@ -19,6 +20,9 @@ def fit_visual_pose(object_points, base_points, *, max_rms_m=0.005):
         raise ValueError("max_rms_m must be finite and positive")
     a = torch.as_tensor(object_points, dtype=torch.float64, device="cpu")
     b = torch.as_tensor(base_points, dtype=torch.float64, device="cpu")
+    # An empty list of matches and an empty [0,3] array denote the same measurement.
+    if a.shape in ((0,), (0, 3)) and b.shape in ((0,), (0, 3)):
+        return None
     if a.ndim != 2 or a.shape != b.shape or a.shape[1] != 3:
         raise ValueError("Expected corresponding [N,3] point sets")
     if not a.isfinite().all() or not b.isfinite().all():
@@ -53,6 +57,7 @@ class ObjectPoseTracker:
     """
 
     def __init__(self, max_occlusion=0.5):
+        max_occlusion = float(max_occlusion)
         if not math.isfinite(max_occlusion) or max_occlusion <= 0:
             raise ValueError("max_occlusion must be finite and positive")
         self.max_occlusion = max_occlusion
@@ -64,8 +69,11 @@ class ObjectPoseTracker:
         self.source = None
 
     def update(self, *, timestamp, holding: bool, visual_pose=None, hand_pose=None):
+        timestamp = float(timestamp)
         if not math.isfinite(timestamp) or timestamp < self._timestamp:
             raise ValueError("Tracker requires finite, ordered timestamps")
+        if isinstance(holding, (np.bool_, np.ndarray, torch.Tensor)) and holding.ndim == 0:
+            holding = holding.item()
         if not isinstance(holding, bool):
             raise ValueError("holding must be measured boolean contact")
         visual = None if visual_pose is None else checked_pose(visual_pose, "visual_pose")

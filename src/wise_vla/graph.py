@@ -1,14 +1,23 @@
 """Typed directed multi-relational graphs, independent of any graph database."""
 
+import json
 import math
 import operator
 from dataclasses import dataclass, replace
 
+import numpy as np
 import torch
 from torch import Tensor
 
 from .config import GraphConfig
 from .metric import MetricGoalBatch
+
+
+def graph_json_default(value):
+    """Encode array-backed graph fields as native JSON values."""
+    if isinstance(value, (np.ndarray, np.generic, Tensor)):
+        return value.tolist()
+    raise TypeError(f"Unsupported graph value: {type(value).__name__}")
 
 
 def _node_type_index(uid, value) -> int:
@@ -215,7 +224,8 @@ class WorldGraph:
         ]
         result = {"nodes": nodes, "edges": edges}
         if metric_goal is not None:
-            result["metric_goal"] = metric_goal
+            # A recording must keep the command in effect at this timestamp.
+            result["metric_goal"] = json.loads(json.dumps(metric_goal, default=graph_json_default))
         if target_id is not None:
             if target_id not in valid:
                 raise ValueError("Target is missing or stale")
