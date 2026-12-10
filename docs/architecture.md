@@ -85,7 +85,7 @@ Pair reconstruction and target selection support learning structured representat
 
 ## Runtime graph and execution
 
-`WorldGraph` stores timestamped nodes and relations. A snapshot removes expired observations, includes normalized node age, and omits relations with missing endpoints. Node removal also removes incident edges. The policy wrapper invalidates queued actions on any graph change or instruction change; it can also be explicitly forced to replan.
+`WorldGraph` stores timestamped nodes and relations. A snapshot removes expired observations, includes normalized node age, and omits relations with missing endpoints. Node removal also removes incident edges. Changes to the observed graph, metric command or instruction invalidate queued actions. The policy ignores the training label `target_id` during prediction and queue lookup. Callers can also force a replan.
 
 A graph update must share the camera/state time and robot coordinate frame. A graph can be sourced from Isaac ground truth, perception/tracking, annotated demonstrations, or a separately implemented KnowRob/RDF export. These adapters should emit the same documented JSON schema.
 

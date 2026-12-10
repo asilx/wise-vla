@@ -46,7 +46,9 @@ One observation line, shown pretty-printed for readability:
 }
 ```
 
-`graph` may instead be a relative path to a JSON snapshot. Missing `graph` means an empty graph. `target_id` is optional **training supervision**, not a required inference input. `action_dim_mask` is optional; it specifies valid action dimensions at this timestep. The loader gathers these masks for each future step in a chunk and masks the episode tail. Every sample must retain at least one valid action.
+`graph` may instead be a relative path to a JSON snapshot. Missing `graph` means an empty graph. Each dataset read returns an independent snapshot. `target_id` provides optional **training supervision**. During replay, changing this label preserves the queued actions.
+
+An optional `action_dim_mask` supplies one boolean or numeric 0/1 per action channel for the current tick. The loader and normalization use the same mask. The loader gathers masks for the future steps in a chunk and masks the episode tail. Every sample must retain at least one valid action. Episodes pooled for normalization must share the same state width and the same action width.
 
 The optional `metric_goal` is an **online command**. Here it asks for a cube position 2 cm along the tray's local z axis, with orientation unconstrained. Include the command on each relevant observation and update the measured node poses over time. Absolute goals, relation-bound references and xyzw orientation constraints use the [same metric schema](metric-pose.md#what-to-pass-in-each-observation). Keep final measured outcomes separate from commands.
 

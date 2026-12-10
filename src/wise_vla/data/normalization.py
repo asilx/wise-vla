@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from .dataset import EpisodeDataset, action_dimension_masks
+
 
 @dataclass
 class NormalizationStats:
@@ -79,20 +81,21 @@ class RunningMoments:
 
 
 def fit_stats(dataset):
-    state_stats = RunningMoments(dataset.episodes[0]["state_dim"])
-    action_stats = RunningMoments(dataset.episodes[0]["action_dim"])
+    first = dataset.episodes[0]
+    widths = (first["state_dim"], first["action_dim"])
+    state_stats = RunningMoments(widths[0])
+    action_stats = RunningMoments(widths[1])
     for index, episode in enumerate(dataset.episodes):
         states, actions = dataset.arrays(index)
+        actual = (states.shape[1], actions.shape[1])
+        if actual != widths:
+            raise ValueError(
+                f"Episode {episode['id']} has state/action dimensions {actual}, expected {widths}"
+            )
         # Count each timestep once, not once per overlapping action chunk.
         for start in range(0, len(actions), 8192):
             end = min(start + 8192, len(actions))
-            mask = np.array(
-                [
-                    obs.get("action_dim_mask", [True] * actions.shape[1])
-                    for obs in episode["observations"][start:end]
-                ],
-                dtype=bool,
-            )
+            mask = action_dimension_masks(episode["observations"][start:end], actions.shape[1])
             state_stats.update(states[start:end])
             action_stats.update(actions[start:end], mask)
     state_mean, state_std = state_stats.finish()
@@ -106,8 +109,6 @@ def main():
     parser.add_argument("--split", default="train")
     parser.add_argument("--output", default="normalization.json")
     args = parser.parse_args()
-    from .dataset import EpisodeDataset
-
     stats = fit_stats(EpisodeDataset(args.manifest, 1, split=args.split))
     stats.save(args.output)
     print(args.output)

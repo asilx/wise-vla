@@ -16,6 +16,13 @@ from .metric import pose_mask
 from .task_memory import TaskMemory
 
 
+def _inference_graph(graph, task_memory):
+    if task_memory is not None:
+        graph = task_memory.overlay(graph)
+    # Training labels must not trigger replanning when a recording is replayed.
+    return {key: value for key, value in graph.items() if key != "target_id"}
+
+
 @dataclass
 class ActionBounds:
     """Optional bounds in the robot's denormalized action units; reject, don't silently clip."""
@@ -145,8 +152,7 @@ class WISEPolicy:
         task_memory: TaskMemory | None = None,
         conditioning="full",
     ):
-        if task_memory is not None:
-            graph = task_memory.overlay(graph)
+        graph = _inference_graph(graph, task_memory)
         if graph.get("metric_goal") is not None and self.model.pose_encoder is None:
             raise ValueError("A metric command requires a pose-conditioned policy")
         inputs, batch_graph = self._observe(images, instruction, graph)
@@ -176,9 +182,8 @@ class WISEPolicy:
         seed=None,
         task_memory: TaskMemory | None = None,
     ):
-        if task_memory is not None:
-            graph = task_memory.overlay(graph)
-        # Invalidate cached actions on any graph change, including geometry or stale-node removal.
+        graph = _inference_graph(graph, task_memory)
+        # Invalidate cached actions on observed graph changes, including geometry and removed nodes.
         encoded = json.dumps(graph, sort_keys=True, default=graph_json_default).encode()
         signature = hashlib.sha256(encoded).hexdigest()
         context = (instruction, signature, task_memory.scope if task_memory is not None else None)

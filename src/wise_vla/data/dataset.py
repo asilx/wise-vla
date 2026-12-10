@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 
@@ -41,6 +42,22 @@ def _select_episodes(root, entries, split):
         if split is None or split == entry_split:
             selected.append((uid, path))
     return selected
+
+
+def action_dimension_masks(observations, width):
+    """Return a boolean [T,A] mask for recorded ticks, including binary numeric masks."""
+    masks = np.ones((len(observations), width), dtype=bool)
+    for t, obs in enumerate(observations):
+        if "action_dim_mask" in obs:
+            row = np.asarray(obs["action_dim_mask"])
+            if (
+                row.shape != (width,)
+                or row.dtype.kind not in "biuf"
+                or not ((row == 0) | (row == 1)).all()
+            ):
+                raise ValueError(f"action_dim_mask must contain {width} boolean or binary values")
+            masks[t] = row
+    return masks
 
 
 class EpisodeDataset(Dataset):
@@ -110,14 +127,9 @@ class EpisodeDataset(Dataset):
         count = min(self.horizon, len(actions) - t)
         chunk[:count] = actions[t : t + count]
         action_mask = np.zeros_like(chunk, dtype=bool)
-        action_mask[:count] = True
-        for future in range(count):
-            future_obs = episode["observations"][t + future]
-            if "action_dim_mask" in future_obs:
-                dim_mask = np.asarray(future_obs["action_dim_mask"], dtype=bool)
-                if dim_mask.shape != (actions.shape[1],):
-                    raise ValueError("action_dim_mask must have one entry per action dimension")
-                action_mask[future] &= dim_mask
+        action_mask[:count] = action_dimension_masks(
+            episode["observations"][t : t + count], actions.shape[1]
+        )
         images = {}
         for camera, relative in obs["images"].items():
             with Image.open(safe_path(episode["path"], relative)) as image:
@@ -125,6 +137,8 @@ class EpisodeDataset(Dataset):
         graph = obs.get("graph", {"nodes": [], "edges": []})
         if isinstance(graph, str):
             graph = json.loads(safe_path(episode["path"], graph).read_text())
+        else:
+            graph = deepcopy(graph)
         return {
             "instruction": obs["instruction"],
             "images": images,

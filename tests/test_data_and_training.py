@@ -65,11 +65,47 @@ def test_split_selection_only_opens_selected_recordings(dataset):
     assert len(train) == len(dataset)
 
 
-def test_action_dimension_mask_follows_future_timestep(dataset):
-    dataset.episodes[0]["observations"][2]["action_dim_mask"] = [True] * 6 + [False]
+@pytest.mark.parametrize("file_backed", [False, True])
+def test_edits_to_sample_graph_do_not_change_next_read(dataset, file_backed):
+    episode = dataset.episodes[0]
+    row = episode["observations"][0]
+    expected = copy.deepcopy(row["graph"])
+    if file_backed:
+        (episode["path"] / "graph.json").write_text(json.dumps(expected))
+        row["graph"] = "graph.json"
+    graph = dataset[0]["graph"]
+    graph["metric_goal"]["anchor_id"] = "other-fixture"
+    graph["nodes"][0]["features"][0] += 1
+    graph["edges"].clear()
+    assert dataset[0]["graph"] == expected
+
+
+@pytest.mark.parametrize(("on", "off"), [(True, False), (1, 0)])
+def test_action_dimension_mask_follows_future_timestep(dataset, on, off):
+    dataset.episodes[0]["observations"][3]["action_dim_mask"] = [on] * 6 + [off]
     sample = dataset[0]
-    assert sample["action_mask"][1, 6]
-    assert not sample["action_mask"][2, 6]
+    assert sample["action_mask"][2, 6]
+    assert not sample["action_mask"][3, 6]
+    values = np.concatenate([dataset.arrays(i)[1][:, 6] for i in range(len(dataset.episodes))])
+    assert fit_stats(dataset).action_mean[6] == pytest.approx(np.delete(values, 3).mean())
+
+
+@pytest.mark.parametrize("mask", [[True] * 6 + ["false"], [1] * 6 + [2], [True]])
+def test_loader_and_normalization_reject_invalid_action_masks(dataset, mask):
+    dataset.episodes[0]["observations"][1]["action_dim_mask"] = mask
+    with pytest.raises(ValueError, match="action_dim_mask"):
+        dataset[0]
+    with pytest.raises(ValueError, match="action_dim_mask"):
+        fit_stats(dataset)
+
+
+@pytest.mark.parametrize("name", ["states", "actions"])
+def test_fit_stats_rejects_mixed_channel_widths(dataset, name):
+    episode = dataset.episodes[1]
+    np.save(episode["path"] / f"{name}.npy", np.ones((episode["length"], 1), dtype=np.float32))
+    mixed = EpisodeDataset(dataset.manifest, 1, split="train")
+    with pytest.raises(ValueError, match=episode["id"]):
+        fit_stats(mixed)
 
 
 def test_statistics_count_timesteps_once(dataset):
@@ -316,6 +352,20 @@ def test_tiny_model_learns_fixed_flow_batch(model, batch):
         model(**batch, noise=noise, time=time, mask_relations=False)["flow_loss"].detach()
     )
     assert final < initial * 0.2, (initial, final)
+
+
+@pytest.mark.parametrize("annotation", [{"target_id": "tray"}, {"target_id": "old-id"}, {}])
+def test_training_target_cannot_change_predictions_or_replan_a_chunk(model, dataset, annotation):
+    policy = WISEPolicy(model, fit_stats(dataset))
+    sample = dataset[0]
+    obs = {k: sample[k] for k in ("images", "instruction", "state")}
+    graph = sample["graph"]
+    chunk = policy.predict(**obs, graph=graph, seed=5)
+    np.testing.assert_array_equal(policy.act(**obs, graph=graph, seed=5), chunk[0])
+    updated = {key: value for key, value in graph.items() if key != "target_id"} | annotation
+    np.testing.assert_array_equal(policy.act(**obs, graph=updated, seed=19), chunk[1])
+    np.testing.assert_array_equal(policy.predict(**obs, graph=updated, seed=5), chunk)
+    assert graph["target_id"] == "cube"
 
 
 def test_policy_reuses_queued_chunk_for_equivalent_numpy_and_json_graphs(model, dataset):
