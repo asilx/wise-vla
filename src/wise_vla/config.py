@@ -112,8 +112,9 @@ class WISEConfig:
             raise ValueError("condition_on_pose must be a boolean")
         if not math.isfinite(self.action.pose_scale) or self.action.pose_scale <= 0:
             raise ValueError("pose_scale must be finite and positive")
-        if not math.isfinite(self.graph.goal_loss_weight) or self.graph.goal_loss_weight < 0:
-            raise ValueError("goal_loss_weight must be finite and nonnegative")
+        for name in ("relation_loss_weight", "target_loss_weight", "goal_loss_weight"):
+            if not 0 <= getattr(self.graph, name) < math.inf:
+                raise ValueError(f"{name} must be finite and nonnegative")
         reference = self.action.target_reference_node_type
         if reference is not None and (
             type(reference) is not int
@@ -126,8 +127,6 @@ class WISEConfig:
             )
         if not 0 <= self.dropout < 1 or not 0 <= self.graph.relation_mask_probability <= 1:
             raise ValueError("Invalid dropout or relation mask probability")
-        if min(self.graph.relation_loss_weight, self.graph.target_loss_weight) < 0:
-            raise ValueError("Loss weights must be nonnegative")
         if (
             not self.graph.relations
             or any(not isinstance(r, str) or not r for r in self.graph.relations)

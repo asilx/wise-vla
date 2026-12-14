@@ -67,6 +67,8 @@ By default only graph, projection and action layers train. `vlm.frozen: false` e
 
 ## Checkpoints and reproducibility
 
+Set `training.train_split` to a single split name. It defaults to `train`. The trainer rejects a null or blank split to prevent validation episodes from entering training. Each `lr` entry in `metrics.jsonl` records the learning rate AdamW used for that update.
+
 `latest.pt` is atomically replaced and contains:
 
 - Model architecture and resolved pretrained-backbone revision.
@@ -83,9 +85,13 @@ Frozen pretrained weights are not duplicated; they must be available at the save
 
 Resume requires the same training plan and world size. You may change the output directory and logging/checkpoint cadence, but not batch size, accumulation, seed or the scheduler's total step budget. A manifest checksum detects manifest edits; it does not hash all image/array contents. Keep the entire dataset immutable. The exact CPU resume test uses `num_workers=0`, unchanged software and deterministic preprocessing. Different CUDA kernels, hardware or worker-side stochastic transformations can change results; bitwise GPU reproducibility is not claimed.
 
+Use `--resume` with a training checkpoint that contains optimizer, scheduler, EMA and per-rank RNG state. A policy export can start a new stage through `--init-from`. When the checkpoint has already reached the requested step limit, `run_training` returns the input checkpoint path and skips writing run settings or weights.
+
 DistributedSampler may repeat a few examples to balance ranks when the dataset size is not divisible by world size. `max_steps` counts optimizer steps. A checkpoint is written only after a completed accumulation/update cycle. Gradients from an interrupted partial cycle are intentionally not retained.
 
 ## Evaluation interpretation
+
+The Python `evaluate` function restores the model's training mode on return and on exceptions. It uses separate random generators for the loader and action noise. Non-finite action errors or labeled target scores raise `FloatingPointError`.
 
 Reported metrics include normalized action MSE, denormalized action MAE, optional target-node accuracy, graph-ablated MSE and a paired graph-effect MSE. Baseline and ablated sampling use the same Gaussian noise. The ablation removes the structured graph context supplied to action blocks; it retains VLM inputs and the rest of the trained model. It tests dependency and sensitivity, not a retrained graph-free baseline.
 

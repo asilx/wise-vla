@@ -14,6 +14,7 @@ from wise_vla.checkpoint import (
     read_checkpoint,
     save_checkpoint,
 )
+from wise_vla.config import WISEConfig
 from wise_vla.data.dataset import EpisodeDataset, PolicyCollator, safe_path
 from wise_vla.data.normalization import NormalizationStats, fit_stats
 from wise_vla.demo import make_demo_dataset
@@ -126,6 +127,32 @@ def test_evaluation_only_reads_requested_batches(model, dataset):
         evaluate(model, dataset, stats, batch_size=2, max_batches=2)
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_evaluation_preserves_training_mode_and_rng(model, dataset, fail):
+    model.train()
+    stats = fit_stats(dataset)
+    before = torch.get_rng_state()
+    if fail:
+        dataset.episodes[0]["observations"][0]["images"] = {"front": "missing.png"}
+        with pytest.raises(FileNotFoundError):
+            evaluate(model, dataset, stats, max_batches=1)
+    else:
+        evaluate(model, dataset, stats, max_batches=1)
+    assert model.training and model.action_expert.training
+    assert not model.backbone.training
+    assert torch.equal(torch.get_rng_state(), before)
+
+
+@pytest.mark.parametrize("layer", ["action_expert.out", "graph_encoder.target_query"])
+def test_evaluation_rejects_nonfinite_predictions(model, dataset, layer):
+    model.eval()
+    with torch.no_grad():
+        model.get_submodule(layer).bias.fill_(float("nan"))
+    with pytest.raises(FloatingPointError, match="Non-finite"):
+        evaluate(model, dataset, fit_stats(dataset), max_batches=1)
+    assert not model.training
+
+
 def test_dataset_root_and_invalid_stats(tmp_path):
     with pytest.raises(ValueError, match="escapes"):
         safe_path(tmp_path, "../outside")
@@ -193,6 +220,18 @@ def test_failed_checkpoint_save_keeps_previous_file_and_cleans_staging(
     assert list(path.parent.iterdir()) == [path]
 
 
+def test_ema_load_rejects_broadcastable_weight_shapes(model, dataset, tmp_path):
+    ema = EMA(model)
+    name = "visual_projection.0.weight"
+    ema.shadow[name] = ema.shadow[name][:1]
+    path = tmp_path / "policy.pt"
+    save_checkpoint(path, model, stats=fit_stats(dataset), ema=ema)
+    with pytest.raises(ValueError, match="EMA.*shape"):
+        load_policy_model(path)
+    restored, _ = load_policy_model(path, use_ema=False)
+    torch.testing.assert_close(restored.state_dict()[name], model.state_dict()[name])
+
+
 def test_ema_context_restores_even_on_error(model):
     ema = EMA(model, decay=0.5)
     parameter = next(p for p in model.parameters() if p.requires_grad)
@@ -205,6 +244,84 @@ def test_ema_context_restores_even_on_error(model):
             torch.testing.assert_close(parameter, original + 1)
             raise RuntimeError("intentional")
     torch.testing.assert_close(parameter, original + 2)
+
+
+def test_training_requires_a_named_split():
+    with pytest.raises(ValueError, match="train_split"):
+        TrainingConfig(train_split=None)
+
+
+@pytest.mark.parametrize("steps", [float("nan"), 1.5])
+def test_step_budget_requires_whole_updates(steps):
+    with pytest.raises(ValueError, match="max_steps"):
+        TrainingConfig(max_steps=steps)
+
+
+@pytest.mark.parametrize("key", ["learning_rate", "weight_decay", "grad_clip"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_training_rejects_nonfinite_optimizer_settings(key, value):
+    with pytest.raises(ValueError, match="optimizer"):
+        TrainingConfig(**{key: value})
+
+
+@pytest.mark.parametrize("key", ["relation_loss_weight", "target_loss_weight"])
+def test_nonfinite_graph_loss_weights_are_rejected(key):
+    with pytest.raises(ValueError, match=key):
+        WISEConfig(graph={key: float("nan")})
+
+
+def test_logged_learning_rate_is_the_rate_used_for_the_update(config, dataset, tmp_path):
+    settings = TrainingConfig(
+        manifest=str(dataset.manifest),
+        output_dir=str(tmp_path / "run"),
+        max_steps=4,
+        warmup_steps=2,
+        learning_rate=0.001,
+        log_every=1,
+    )
+    path = run_training(config, settings, stop_after=1)
+    run_training(config, settings, resume=path)
+    rows = (path.parent / "metrics.jsonl").read_text().splitlines()
+    assert [json.loads(row)["lr"] for row in rows] == pytest.approx([0.0005, 0.001, 0.001, 0.00055])
+
+
+def test_finished_resume_returns_source_without_claiming_another_run(config, dataset, tmp_path):
+    settings = TrainingConfig(
+        manifest=str(dataset.manifest), output_dir=str(tmp_path / "run"), max_steps=1
+    )
+    source = run_training(config, settings)
+    other = tmp_path / "other"
+    redirected = replace(settings, output_dir=str(other))
+    assert run_training(config, redirected, resume=str(source)) == source
+    assert not other.exists()
+    other.mkdir()
+    (other / "latest.pt").write_bytes(b"unrelated run")
+    assert run_training(config, redirected, resume=source) == source
+    assert (other / "latest.pt").read_bytes() == b"unrelated run"
+    assert not (other / "training_config.json").exists()
+
+
+def test_resume_rejects_export_and_incomplete_training_state(model, config, dataset, tmp_path):
+    settings = TrainingConfig(
+        manifest=str(dataset.manifest), output_dir=str(tmp_path / "run"), max_steps=2
+    )
+    source = tmp_path / "export.pt"
+    save_checkpoint(source, model, stats=fit_stats(dataset))
+    with pytest.raises(ValueError, match="init-from"):
+        run_training(config, settings, resume=source)
+    assert not (tmp_path / "run").exists()
+    path = run_training(config, settings, stop_after=1)
+    payload = read_checkpoint(path)
+    payload["rng_states"] = []
+    torch.save(payload, source)
+    with pytest.raises(ValueError, match="RNG"):
+        run_training(config, settings, resume=source)
+    payload = read_checkpoint(path)
+    payload["ema"].pop("visual_projection.0.weight")
+    torch.save(payload, source)
+    with pytest.raises(ValueError, match="EMA"):
+        run_training(config, settings, resume=source)
+    assert read_checkpoint(path)["trainer"]["step"] == 1
 
 
 @pytest.mark.parametrize("condition_on_target", [False, True])

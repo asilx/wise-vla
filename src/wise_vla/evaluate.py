@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 from itertools import islice
 from pathlib import Path
 
@@ -16,12 +17,22 @@ from .data.dataset import EpisodeDataset, PolicyCollator, batch_to
 def evaluate(model, dataset, stats, *, batch_size=4, seed=42, max_batches=None, ablations=True):
     if max_batches is not None and max_batches < 1:
         raise ValueError("max_batches must be positive")
-    model.eval()
+    training = model.training
+    try:
+        model.eval()
+        return _evaluate(model, dataset, stats, batch_size, seed, max_batches, ablations)
+    finally:
+        model.train(training)
+
+
+def _evaluate(model, dataset, stats, batch_size, seed, max_batches, ablations):
     device = next(model.parameters()).device
     loader = DataLoader(
         dataset,
         batch_size=batch_size,
         shuffle=False,
+        # DataLoader draws a worker base seed even with zero workers.
+        generator=torch.Generator().manual_seed(seed),
         collate_fn=PolicyCollator(model.config, stats),
     )
     generator = torch.Generator(device=device).manual_seed(seed)
@@ -59,13 +70,16 @@ def evaluate(model, dataset, stats, *, batch_size=4, seed=42, max_batches=None, 
                 for mode in ("graph", "pose"):
                     predictions[mode] = model.sample_encoded(**inputs, conditioning=mode)
                 for mode, estimate in predictions.items():
-                    metric_errors[mode] += float(((estimate - targets).square() * metric_mask).sum())
+                    metric_errors[mode] += float(
+                        ((estimate - targets).square() * metric_mask).sum()
+                    )
+        if not all(math.isfinite(x) for x in (*totals.values(), *metric_errors.values())):
+            raise FloatingPointError("Non-finite action error during evaluation")
         has_target = batch["graph"].target.ne(-100)
-        correct += int(
-            (
-                context.target_logits.argmax(-1)[has_target] == batch["graph"].target[has_target]
-            ).sum()
-        )
+        logits = context.target_logits[has_target]
+        if not torch.isfinite(logits).all():
+            raise FloatingPointError("Non-finite target logits during evaluation")
+        correct += int((logits.argmax(-1) == batch["graph"].target[has_target]).sum())
         labeled += int(has_target.sum())
         count += int(valid.sum())
         examples += targets.shape[0]
@@ -108,7 +122,7 @@ def main():
     model, stats = load_policy_model(args.checkpoint, args.device, use_ema=not args.no_ema)
     data = EpisodeDataset(args.manifest, model.config.action.horizon, split=args.split)
     result = evaluate(model, data, stats, batch_size=args.batch_size, max_batches=args.max_batches)
-    rendered = json.dumps(result, indent=2)
+    rendered = json.dumps(result, indent=2, allow_nan=False)
     print(rendered)
     if args.output:
         Path(args.output).write_text(rendered + "\n")

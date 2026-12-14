@@ -19,6 +19,7 @@ from .checkpoint import (
     EMA,
     check_model_config,
     checkpoint_sha256,
+    load_ema,
     read_checkpoint,
     restore_weights,
     save_checkpoint,
@@ -50,20 +51,27 @@ class TrainingConfig:
     normalization: str | None = None
 
     def __post_init__(self):
-        if (
-            min(
-                self.batch_size,
-                self.max_steps,
-                self.grad_accumulation,
-                self.checkpoint_every,
-                self.log_every,
-            )
-            < 1
+        if not isinstance(self.train_split, str) or not self.train_split.strip():
+            raise ValueError("train_split must name a single dataset split")
+        for name in (
+            "batch_size",
+            "max_steps",
+            "grad_accumulation",
+            "checkpoint_every",
+            "log_every",
         ):
-            raise ValueError("Training counts must be positive")
-        if self.num_workers < 0 or self.warmup_steps < 0:
-            raise ValueError("Workers/warmup must be nonnegative")
-        if self.learning_rate <= 0 or self.grad_clip <= 0 or self.weight_decay < 0:
+            count = getattr(self, name)
+            if type(count) is not int or count < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        for name in ("num_workers", "warmup_steps"):
+            count = getattr(self, name)
+            if type(count) is not int or count < 0:
+                raise ValueError(f"{name} must be a nonnegative integer")
+        if not (
+            0 < self.learning_rate < math.inf
+            and 0 < self.grad_clip < math.inf
+            and 0 <= self.weight_decay < math.inf
+        ):
             raise ValueError("Invalid optimizer settings")
         if not 0 <= self.ema_decay < 1:
             raise ValueError("Invalid EMA decay")
@@ -112,6 +120,9 @@ def run_training(
 ):
     if resume is not None and init_from is not None:
         raise ValueError("Choose either resume or init_from")
+    if stop_after is not None and (type(stop_after) is not int or stop_after < 1):
+        raise ValueError("stop_after must be a positive optimizer step")
+    limit = train.max_steps if stop_after is None else min(stop_after, train.max_steps)
     output = Path(train.output_dir)
     latest = output / "latest.pt"
     new_stage = init_from is not None
@@ -129,7 +140,21 @@ def run_training(
         }
     else:
         payload = read_checkpoint(resume) if resume is not None else None
-        if payload:
+        if resume is not None:
+            required = {
+                "step",
+                "epoch",
+                "batch_offset",
+                "world_size",
+                "training_signature",
+                "manifest_sha256",
+            }
+            if not required.issubset(payload.get("trainer") or {}) or any(
+                payload.get(key) is None for key in ("optimizer", "scheduler", "ema", "rng_states")
+            ):
+                raise ValueError(
+                    "Resume requires a training checkpoint. Use --init-from for a policy export."
+                )
             origin = payload["trainer"].get("init_from")
     distributed = int(os.environ.get("WORLD_SIZE", "1")) > 1
     if distributed and not dist.is_initialized():
@@ -212,10 +237,15 @@ def run_training(
             raise ValueError("Resume requires matching world size and training settings")
         if previous["manifest_sha256"] != manifest_hash:
             raise ValueError("Dataset manifest changed since checkpoint")
+        if len(payload["rng_states"]) != world:
+            raise ValueError("Resume requires an RNG state for each rank")
         optimizer.load_state_dict(payload["optimizer"])
         scheduler.load_state_dict(payload["scheduler"])
-        ema.shadow = {n: p.to(device) for n, p in payload["ema"].items()}
+        load_ema(ema.shadow, payload["ema"])
         epoch, offset, step = previous["epoch"], previous["batch_offset"], previous["step"]
+        if step >= limit:
+            # Nothing was written to output_dir. Its latest.pt may belong to another run.
+            return Path(resume)
     _save_run_settings(
         output, config, train, stats, new_stage=new_stage, rank=rank, distributed=distributed
     )
@@ -236,7 +266,7 @@ def run_training(
         else model
     )
     torch.manual_seed(train.seed + rank)
-    if resume is not None and payload["rng_states"]:
+    if resume is not None:
         restore_rng(payload["rng_states"][rank], device)
     del payload
     model.train()
@@ -248,7 +278,6 @@ def run_training(
     amp = train.amp and device.type == "cuda"
     if amp and not torch.cuda.is_bf16_supported():
         raise ValueError("bf16 AMP requires a supported GPU; set training.amp=false")
-    limit = train.max_steps if stop_after is None else min(stop_after, train.max_steps)
 
     def checkpoint():
         local_rng = rng_state(device)
@@ -311,6 +340,7 @@ def run_training(
         grad_norm = torch.nn.utils.clip_grad_norm_(
             parameters, train.grad_clip, error_if_nonfinite=True
         )
+        update_lr = optimizer.param_groups[0]["lr"]
         optimizer.step()
         scheduler.step()
         optimizer.zero_grad(set_to_none=True)
@@ -326,7 +356,7 @@ def run_training(
                 row.update(
                     step=step,
                     epoch=epoch,
-                    lr=scheduler.get_last_lr()[0],
+                    lr=update_lr,
                     grad_norm=float(grad_norm),
                 )
                 with (output / "metrics.jsonl").open("a") as stream:
@@ -334,8 +364,6 @@ def run_training(
                 print(json.dumps(row), flush=True)
         if step % train.checkpoint_every == 0 or step == limit:
             checkpoint()
-    if step >= limit and not latest.exists() and rank == 0:
-        raise ValueError("No optimizer steps requested and no output checkpoint exists")
     return latest
 
 

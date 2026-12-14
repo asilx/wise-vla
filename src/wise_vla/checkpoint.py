@@ -43,6 +43,18 @@ class EMA:
                     parameters[name].copy_(value)
 
 
+@torch.no_grad()
+def load_ema(parameters, shadow):
+    """Validate all EMA tensors before copying them into a model or a resumed trainer."""
+    if not isinstance(shadow, dict) or shadow.keys() != parameters.keys():
+        raise ValueError("EMA parameter set mismatch")
+    for name, value in shadow.items():
+        if not isinstance(value, torch.Tensor) or value.shape != parameters[name].shape:
+            raise ValueError(f"EMA shape mismatch for {name}")
+    for name, value in shadow.items():
+        parameters[name].copy_(value)
+
+
 def save_checkpoint(
     path,
     model,
@@ -139,13 +151,12 @@ def restore_weights(model, payload, *, use_ema=False, new_stage=False):
     if incompat.unexpected_keys or missing != expected:
         raise ValueError(f"Incompatible checkpoint keys: {incompat}")
     if use_ema and payload["ema"] is not None:
-        parameters = dict(model.named_parameters())
-        expected = {name for name, parameter in parameters.items() if parameter.requires_grad}
-        if set(payload["ema"]) != expected - added:
-            raise ValueError("EMA parameter set mismatch")
-        with torch.no_grad():
-            for name, value in payload["ema"].items():
-                parameters[name].copy_(value)
+        parameters = {
+            name: parameter
+            for name, parameter in model.named_parameters()
+            if parameter.requires_grad and name not in added
+        }
+        load_ema(parameters, payload["ema"])
 
 
 def load_policy_model(path, device="cpu", *, use_ema=True):
