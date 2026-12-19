@@ -75,7 +75,7 @@ Without `relation`, `ground_goal` returns the highest-scoring distinct subject/a
 
 ## Track through a brief occlusion
 
-Use measured simulator/robot poses directly, or fit a rigid transform to calibrated point correspondences. The CPU helper uses Horn's unit-quaternion fit. Correspondence estimation, depth calibration and outlier removal are external. The fit returns `None` for fewer than three points, degenerate geometry or RMS error above the configured threshold.
+Use measured simulator/robot poses directly, or fit a rigid transform to calibrated point correspondences. The CPU helper uses Horn's unit-quaternion fit. By default, `fit_visual_pose` fits all matched 3D points and returns `None` for fewer than three points, degenerate geometry or RMS error above the configured threshold. Set `robust=True` to reject outliers with the consensus rule below.
 
 ```python
 from wise_vla import ObjectPoseTracker, fit_visual_pose
@@ -94,6 +94,33 @@ else:
 ```
 
 On visual contact the tracker stores `T_hand⁻¹ T_part`. During bounded visual loss it propagates this transform with the measured hand. New visual evidence corrects slip. Release, missing hand data or timeout breaks the attachment. Reset the tracker and policy between episodes. Keep relations and observation confidence up to date in the adapter. If the object is unavailable, retain the pending command and wait for a fresh estimate before requesting another action.
+
+## Use calibrated RGB-D matches
+
+When a matcher supplies pixel coordinates, use [fit_rgbd_pose](../src/wise_vla/rgbd.py) in place of the visual measurement above. Provide a row of object-frame coordinates in metres for each matched pixel. The matcher, camera calibration and registration of depth to the rectified colour image are external inputs.
+
+```python
+from wise_vla import fit_rgbd_pose
+
+visual = fit_rgbd_pose(
+    object_points,  # [N, 3] landmark positions in the same frame as the commanded object
+    pixels,         # [N, 2] corresponding (u, v) pixel coordinates
+    depth_mm,       # [H, W] optical-axis depth aligned to the colour image
+    intrinsics=(600, 600, 319.5, 239.5),  # example fx, fy, cx, cy in pixels
+    base_from_camera=[0.4, 0, 1.05, 1, 0, 0, 0],  # example camera pose in base, xyz + xyzw
+    depth_scale=0.001,  # metres per raw unit, use 1.0 for metre depth
+    max_rms_m=0.005,
+)
+pose = tracker.update(
+    timestamp=t, visual_pose=visual, hand_pose=measured_hand_pose, holding=in_contact,
+)
+```
+
+For each pixel, the helper reads the nearest depth sample and keeps the subpixel ray. With optical axes right, down and forward, the camera point is `[(u-cx) z/fx, (v-cy) z/fy, z]`. The camera pose transforms this point into the robot base frame. Out-of-image pixels, nonfinite or nonpositive depth and ambiguous matches sharing a landmark or depth sample drop out together with their paired coordinates.
+
+The default RGB-D fit scores non-collinear triples, then refits the largest consensus by least squares. It tests every triple for up to nine valid matches and draws 96 triples with a fixed local seed for larger sets. The fit needs **at least four inliers and a strict majority** of the remaining matches within `max_rms_m` (5 mm by default) after refitting. Use `robust=False` for the original all-point RMS check. A failed fit returns `None` so the tracker can bridge a short gap. Bad calibration or a consistent but incorrect set of matches can still produce a plausible pose.
+
+Run the [paired RGB-D experiment](validation.md#rgb-d-pose-feedback-2026-12-19) to see how visual updates change the graph after a slip. The adapter runs before graph construction and uses the existing checkpoint format.
 
 ## Train and compare
 

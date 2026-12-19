@@ -1,6 +1,8 @@
 """Object tracking from external measurements and gripper kinematics."""
 
 import math
+import random
+from itertools import combinations
 
 import numpy as np
 import torch
@@ -8,13 +10,54 @@ import torch
 from .geometry import checked_pose, compose, inverse, rotate
 
 
+def _horn(a, b):
+    """Solve one or a batch of rigid fits, with points along axis -2."""
+    ca, cb = a.mean(-2), b.mean(-2)
+    covariance = (a - ca.unsqueeze(-2)).mT @ (b - cb.unsqueeze(-2))
+    skew = covariance - covariance.mT
+    z = torch.stack((skew[..., 1, 2], skew[..., 2, 0], skew[..., 0, 1]), dim=-1)
+    # The dominant eigenvector is a proper rotation in xyzw order.
+    trace = covariance.diagonal(dim1=-2, dim2=-1).sum(-1)
+    k = a.new_empty(*a.shape[:-2], 4, 4)
+    identity = torch.eye(3, dtype=a.dtype, device=a.device)
+    k[..., :3, :3] = covariance + covariance.mT - identity * trace[..., None, None]
+    k[..., :3, 3], k[..., 3, :3], k[..., 3, 3] = z, z, trace
+    values, vectors = torch.linalg.eigh(k)
+    valid = values[..., -1] - values[..., -2] > 1e-6 * values[..., -1]
+    q = vectors[..., :, -1]
+    q = torch.where(q[..., 3:] < 0, -q, q)
+    return cb - rotate(q, ca), q, valid
+
+
+def _consensus(a, b, radius):
+    """Score nondegenerate triples by support, breaking ties by inlier error."""
+    indices = range(len(a))
+    trials = 96
+    if math.comb(len(a), 3) <= trials:
+        triples = list(combinations(indices, 3))
+    else:
+        # Bound work for larger track sets without advancing training or policy RNGs.
+        rng = random.Random(0)
+        triples = [rng.sample(indices, 3) for _ in range(trials)]
+    samples = torch.tensor(triples, device=a.device)
+    p, q, valid = _horn(a[samples], b[samples])
+    residual = rotate(q[:, None], a[None]) + p[:, None] - b
+    squared = residual.square().sum(-1)
+    inliers = valid[:, None] & (squared <= radius**2)
+    support = inliers.sum(-1)
+    cost = squared.masked_fill(~inliers, 0).sum(-1)
+    best = cost.masked_fill(support != support.max(), torch.inf).argmin()
+    return inliers[best]
+
+
 @torch.no_grad()
-def fit_visual_pose(object_points, base_points, *, max_rms_m=0.005):
+def fit_visual_pose(object_points, base_points, *, max_rms_m=0.005, robust=False):
     """Fit a rigid pose from matched, depth-lifted 3D points in metres.
 
-    Points must be in correspondence and outliers removed by the caller.
-    Return None for insufficient, degenerate or inconsistent tracks so the
-    caller can fall back to kinematics. Uses Horn's unit-quaternion fit.
+    By default, apply Horn's fit and the RMS limit to all correspondences.
+    With robust=True, use the same limit as a per-point inlier radius and
+    require at least four inliers and a strict majority after refitting.
+    Return None for insufficient, degenerate or inconsistent measurements.
     """
     if not math.isfinite(max_rms_m) or max_rms_m <= 0:
         raise ValueError("max_rms_m must be finite and positive")
@@ -29,23 +72,23 @@ def fit_visual_pose(object_points, base_points, *, max_rms_m=0.005):
         raise ValueError("Point tracks must be finite")
     if len(a) < 3:
         return None
-    ca, cb = a.mean(0), b.mean(0)
-    covariance = (a - ca).T @ (b - cb)
-    skew = covariance - covariance.T
-    z = torch.stack((skew[1, 2], skew[2, 0], skew[0, 1]))
-    # The dominant eigenvector is a proper rotation in xyzw order.
-    trace = covariance.trace()
-    k = a.new_empty(4, 4)
-    k[:3, :3] = covariance + covariance.T - torch.eye(3, dtype=a.dtype) * trace
-    k[:3, 3], k[3, :3], k[3, 3] = z, z, trace
-    values, vectors = torch.linalg.eigh(k)
-    if values[-1] - values[-2] <= 1e-6 * values[-1]:
+    if robust:
+        required = max(4, len(a) // 2 + 1)
+        if len(a) < required:
+            return None
+        mask = _consensus(a, b, max_rms_m)
+        if mask.sum() < required:
+            return None
+        a, b = a[mask], b[mask]
+    p, q, valid = _horn(a, b)
+    if not valid:
         return None
-    q = vectors[:, -1]
-    q = torch.where(q[3] < 0, -q, q)
-    p = cb - rotate(q, ca)
-    rms = (rotate(q.expand(len(a), -1), a) + p - b).square().sum(1).mean().sqrt()
-    return torch.cat((p, q)).tolist() if rms <= max_rms_m else None
+    squared = (rotate(q.expand(len(a), -1), a) + p - b).square().sum(1)
+    if robust:
+        accepted = (squared <= max_rms_m**2).sum() >= required
+    else:
+        accepted = squared.mean().sqrt() <= max_rms_m
+    return torch.cat((p, q)).tolist() if accepted else None
 
 
 class ObjectPoseTracker:

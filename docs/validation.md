@@ -1,5 +1,21 @@
 # Validation record
 
+## RGB-D pose feedback (2026-12-19)
+
+Can the policy correct a slip when the first two visible frames after it contain bad matches? We ran the [placement recipe](../README.md#train-six-degree-of-freedom-placement) with `--rgbd`. We trained the tiny policy twice on the same 512 nominal demonstrations, changing only the training seed (42 and 43) and output directory. Each row covers **64 held-out scenes × two opposite commands × two policies**. All rows use the same test scenes (seed 42), EMA weights, graph assignments, action noise seeds and slip. Success requires terminal errors of at most 10 mm and 5° after eight ticks. Means include failed trials.
+
+| Feedback after slip | Successful trials | Mean position error (mm) | Mean angle error (°) | Visual updates | Kinematic updates |
+|---|---:|---:|---:|---:|---:|
+| Clean matches, robust fit | 256/256 | 3.79 | 1.32 | 1,536 | 512 |
+| Corrupted matches, fit all valid points | 9/256 | 12.80 | 4.75 | 1,024 | 1,024 |
+| Corrupted matches, robust fit | 256/256 | 3.79 | 1.33 | 1,536 | 512 |
+
+The simulator projects nine known landmarks into a 320 × 240 depth image with a downward-looking pinhole camera. Depth is rounded to millimetres. The part is hidden at ticks 2 and 5 and slips at tick 3 (zero-based). In both corrupted conditions, ticks 3 and 4 lose the centre depth and exchange two opposite corner matches. Ticks 6 and 7 provide clean matches to every method.
+
+The all-point fit exceeded its 5 mm RMS limit on both corrupted frames, leaving the tracker to propagate the pre-slip hand-to-part transform until tick 6. The [robust fit](metric-pose.md#use-calibrated-rgb-d-matches) retained six consistent points and updated the graph at tick 3. The simulation assumes exact calibration, continuous contact and known landmark identities apart from the injected swaps. The results describe this specific disturbance. Real camera noise, detection, matching and physical robot placement remain untested.
+
+Checkpoint SHA-256 digests were `5df03c82d7ae2414171adc3ac2c448acb35c1fe3a3ac399a4e53b6edbb813ceb` (42) and `e5d04ebcac005ee57c430b7664bfda7b761f2758091636399ac68377f28753ed` (43). Running the seven standard conditions on these checkpoints reproduced the success counts and rounded mean errors below.
+
 ## Metric object placement (2026-12-06)
 
 We trained two tiny policies (training seeds 42 and 43) for 3,000 AdamW updates each on the same 512 nominal demonstrations. Data seed 42 produced 256 training scenes and 16 validation scenes. Each scene had two opposite placement offsets for the same held part, matched fixture, top-down RGB rendering and instruction. The action is a base-frame translation and a spatial rotation vector in radians. Each replan predicts two actions and executes the first.

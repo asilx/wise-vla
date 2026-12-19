@@ -75,6 +75,13 @@ wise-vla-metric-place evaluate --checkpoint runs/metric-place/policy/latest.pt \
 
 Two tiny policies trained on nominal demonstrations averaged **2.98 mm and 1.34°** terminal error over 256 nominal trials. The benchmark uses simulated geometry and structured numeric commands. [Results, ablations and limits](docs/validation.md#metric-object-placement-2026-12-06)
 
+To test pose feedback after an in-hand slip, reuse the checkpoint with `--rgbd`. The experiment projects known landmarks into a synthetic depth image. It compares clean matches with two ways of handling missing depth and swapped correspondences. [Camera inputs](docs/metric-pose.md#use-calibrated-rgb-d-matches) · [Measured results](docs/validation.md#rgb-d-pose-feedback-2026-12-19)
+
+```bash
+wise-vla-metric-place evaluate --checkpoint runs/metric-place/policy/latest.pt \
+  --rgbd --scenes 64 --split test --output runs/metric-place/rgbd.json
+```
+
 ## Measure graph use in closed loop
 
 Two closed bins and a cursor appear in a simulated overhead view. The instruction is always “Reach the closed bin containing the part.” Each test layout is run twice, once per possible bin. Only the destination of the graph's `inside` edge tells the policy where to go. A second pair of rollouts removes that edge and preserves the nodes and initial observations.
@@ -248,6 +255,7 @@ See [validation record](docs/validation.md) for exactly what has been executed. 
 | `src/wise_vla/geometry.py` and `metric.py` | Rigid transforms, command validation, reference resolution and pose features |
 | `src/wise_vla/nn/pose_encoder.py` | Subject and anchor prediction, pose tokens and residual modulation |
 | `src/wise_vla/tracking.py` | Rigid alignment of matched 3D points and gripper-based propagation |
+| `src/wise_vla/rgbd.py` | Lift matched image pixels into the robot base frame and estimate the object pose |
 | `src/wise_vla/nn/action_expert.py` | Continuous action transformer |
 | `src/wise_vla/model.py` | Policy composition, losses, flow integration |
 | `src/wise_vla/data/lerobot.py` | Importing LeRobot v3.0 recordings and frame-indexed graph snapshots |
