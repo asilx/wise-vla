@@ -8,6 +8,8 @@ WISE-VLA combines **pretrained Qwen3-VL**, a **directed knowledge graph** and a 
 
 This repository contains a trainable research implementation, a complete dataset-to-inference workflow, tests, and a runnable CPU demo. **It does not contain trained robot-policy weights or measured robot success rates.** The offline `tiny` backbone is randomly initialized and exists for software validation only.
 
+**[Read the code guide](docs/code-guide.md)** to trace a PyTorch batch from the cube-and-tray demo through graph attention, pose conditioning, backpropagation and action sampling. The guide also includes a standalone RGB-D tracking example.
+
 ## Architecture
 
 ```mermaid
