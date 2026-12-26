@@ -158,8 +158,10 @@ A goal specified by `relation` follows a unique positive outgoing edge. If train
 ```python
 inputs = dict(observation=context, state=batch["state"], noise=noise, action_mask=valid)
 full = model.sample_encoded(**inputs, conditioning="full")
+uncached = model.sample_encoded(**inputs, conditioning="full", use_kv_cache=False)
 graph_only = model.sample_encoded(**inputs, conditioning="graph")
 
+torch.testing.assert_close(full, uncached)
 assert full.shape == (2, 8, 7)
 assert torch.count_nonzero(full[~valid]) == 0
 delta = (full - graph_only)[valid].abs().mean()
@@ -169,6 +171,8 @@ print("Mean absolute change in normalized actions", delta.item())
 In `full` mode the expert receives five tokens in its graph attention memory. In `graph` mode it receives three and loses the residual modulation. `pose` retains the graph-derived geometry while dropping neural graph features. `none` removes both structured paths. All four modes keep the image, instruction and state inputs.
 
 The demo uses three Heun steps. Each step evaluates the velocity at the current point and at a proposed next point, then averages the two velocities. That gives six expert calls per chunk. Changing the solver to Euler gives three. The eight action positions are generated together.
+
+**Which projections can be reused?** Look at [`ActionExpert.project_kv`](../src/wise_vla/nn/action_expert.py). During those six calls, each block reads the same image, text, graph and pose tokens. It projects their keys and values once. The queries depend on the evolving action tokens, so it projects them six times. The [cache tests](../tests/test_kv_cache.py) count those calls with PyTorch forward hooks and compare the two sampling paths.
 
 A nonzero `delta` shows sensitivity to the metric path. [`evaluate`](../src/wise_vla/evaluate.py) also compares predictions against held-out demonstrations. For a measure of task success after repeated observations and actions, see the [closed-loop experiments](validation.md).
 

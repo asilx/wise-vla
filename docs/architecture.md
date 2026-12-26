@@ -67,7 +67,17 @@ The target velocity is `a-ε`. Time samples are logit-normal by default; uniform
 
 Invalid padded actions and noise are zeroed before interpolation and attention. Invalid timesteps cannot serve as self-attention keys. Each sample must contain at least one valid action. This prevents padded episode tails from leaking arbitrary values into valid predictions.
 
-Inference starts from Gaussian noise and numerically integrates toward `t=1`. Euler uses one field evaluation per step; Heun uses two. Both are implemented with the same orientation and tested using an analytically known constant field. The VLM and graph are encoded once per sampled chunk, not at every flow step. Cross-attention K/V projections are currently recomputed by the action blocks; no persistent cross-step KV cache or asynchronous RTC implementation is claimed.
+Inference starts from Gaussian noise and numerically integrates toward `t=1`. Euler uses one field evaluation per step and Heun uses two. Both use the same orientation and are tested against a known constant field. The VLM and graph run once per sampled chunk.
+
+### Cross-attention cache
+
+During a solve, the noisy actions and flow time change at every evaluation. The encoded observation stays fixed. After `PolicyContext.for_actions` selects the conditioning paths, [`sample_encoded`](../src/wise_vla/model.py) asks [`ActionExpert.project_kv`](../src/wise_vla/nn/action_expert.py) to project the visual tokens and graph memory, including any pose tokens, once per block. Each block owns different weights. Its two sets of keys and values stay separate.
+
+[`Attention.project_kv`](../src/wise_vla/nn/attention.py) splits keys and values into heads and applies RMS normalization to the keys. Each evaluation still computes fresh queries, applies the original masks and runs scaled dot-product attention. Action self-attention recomputes all three projections because its inputs change. With ten Heun steps, each cross-attention layer runs its K and V projections once and its Q projection twenty times.
+
+Only the current solve's `ActionContext` holds the projected tensors. A fresh call builds a new context even when comparing conditioning modes on the same encoded observation. Training and single-step Euler sampling skip the cache. Model parameters, checkpoint keys and the policy's queue of executable actions are unchanged.
+
+For batch size `B`, policy width `D`, `L` action blocks, `V` visual tokens and `G` graph memory tokens, the cache holds `2 × B × L × (V + G) × D` elements. Multiply by the projection dtype's byte width for tensor storage. Set `use_kv_cache=False` on `WISEPolicy.from_checkpoint`, `WISEVLA.sample_actions` or `WISEVLA.sample_encoded` to recompute the projections. See the [timing and memory measurements](validation.md#cross-attention-cache-2026-12-26).
 
 ## Graph objectives and annotation semantics
 

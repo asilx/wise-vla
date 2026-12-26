@@ -1,5 +1,29 @@
 # Validation record
 
+## Cross-attention cache (2026-12-26)
+
+We timed the [same action sampler](../examples/benchmark_kv_cache.py) with `use_kv_cache` off and on. Each pair used identical weights, a single synthetic placement observation, a zero state and the same initial noise. Timings are medians in milliseconds per action chunk, collected on one AMD EPYC 9V45 CPU thread with PyTorch 2.7.1. Each path ran once for warm-up. Subsequent pairs alternated execution order. The cached measurements include building a new cache for every chunk.
+
+| Configuration and timed work | Pairs | Cache off (ms) | Cache on (ms) | Speedup | K/V tensor bytes |
+|---|---:|---:|---:|---:|---:|
+| Tiny, sample 8 actions | 20 | 5.95 | 5.05 | 1.18× | 137,216 |
+| Qwen3-VL-2B, sample 16 actions | 10 | 424.69 | 262.99 | 1.61× | 4,220,928 |
+| Qwen3-VL-2B, encode and sample 16 actions | 10 | 4,376.16 | 4,350.32 | 1.006× | 4,220,928 |
+
+The first two rows start with an encoded observation. The third includes Qwen and the graph encoder on every call. Sampling alone took 38% less time for Qwen. With encoding included, the observed difference was only 0.6%, too small to conclude that total model latency reliably improved. All rows exclude model loading, image preprocessing, tensor transfer and robot I/O. K/V bytes count the stored key and value tensors across action blocks. Peak process memory also depends on other allocations.
+
+The tiny and Qwen configurations used three and ten Heun steps respectively. The Qwen run used the frozen bf16 backbone at revision `89644892e4d85e24eaac8bacfd4f463576704203`, 222 visual and language tokens, seven graph memory tokens including pose, and six fp32 action blocks. The policy heads in this timing experiment were randomly initialized. These CPU timings do not predict GPU latency or robot task performance.
+
+The maximum absolute output difference in the paired checks was zero. As a separate regression check, we trained the tiny metric placement policy with seed 42 for 3,000 updates using the code at `02dcbaf`. The same checkpoint on the original and optimized sampler produced byte-identical `--rgbd` reports across 64 scenes, two commands and three feedback conditions (384 rollouts). The [cache tests](../tests/test_kv_cache.py) also check projection counts, mixed masks, goal changes and gradient flow.
+
+Run the first command with the base package. The Qwen runs require the `vlm` extra and the pretrained weights.
+
+```bash
+python examples/benchmark_kv_cache.py --repeats 20
+python examples/benchmark_kv_cache.py --config configs/qwen3_vl_2b.yaml --repeats 10
+python examples/benchmark_kv_cache.py --config configs/qwen3_vl_2b.yaml --repeats 10 --include-encoding
+```
+
 ## RGB-D pose feedback (2026-12-19)
 
 Can the policy correct a slip when the first two visible frames after it contain bad matches? We ran the [placement recipe](../README.md#train-six-degree-of-freedom-placement) with `--rgbd`. We trained the tiny policy twice on the same 512 nominal demonstrations, changing only the training seed (42 and 43) and output directory. Each row covers **64 held-out scenes × two opposite commands × two policies**. All rows use the same test scenes (seed 42), EMA weights, graph assignments, action noise seeds and slip. Success requires terminal errors of at most 10 mm and 5° after eight ticks. Means include failed trials.

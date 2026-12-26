@@ -1,9 +1,15 @@
 import math
+from typing import NamedTuple
 
 import torch
 from torch import nn
 
-from .attention import Attention, RMSNorm, SwiGLU
+from .attention import Attention, ProjectedKV, RMSNorm, SwiGLU
+
+
+class BlockKV(NamedTuple):
+    visual: ProjectedKV
+    graph: ProjectedKV
 
 
 class TimeEmbedding(nn.Module):
@@ -59,6 +65,16 @@ class ActionExpert(nn.Module):
         self.norm = RMSNorm(dim)
         self.out = nn.Linear(dim, cfg.dim)
 
+    def project_kv(self, context) -> tuple[BlockKV, ...]:
+        """Each block has separate projections for the two fixed conditioning streams."""
+        return tuple(
+            BlockKV(
+                block.vlm_attn.project_kv(context.visual),
+                block.graph_attn.project_kv(context.action_memory),
+            )
+            for block in self.blocks
+        )
+
     def forward(self, noisy_actions, t, state, context, valid):
         x = self.action_in(torch.where(valid, noisy_actions, 0))
         condition = self.time(t) + self.state_in(state)
@@ -69,13 +85,18 @@ class ActionExpert(nn.Module):
         # Preserve a direct conditioning path even at zero-initialized AdaLN modulation.
         x = x + condition[:, None]
         step_mask = valid.any(-1)
-        for block in self.blocks:
+        for i, block in enumerate(self.blocks):
+            visual, graph = (
+                (context.visual, context.action_memory)
+                if context.kv_cache is None
+                else context.kv_cache[i]
+            )
             x = block(
                 x,
                 condition,
-                context.visual,
+                visual,
                 context.visual_mask,
-                context.action_memory,
+                graph,
                 context.action_memory_mask,
                 step_mask,
             )

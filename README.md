@@ -34,7 +34,7 @@ flowchart TD
 - Every action block directly cross-attends to graph tokens and VLM tokens. Action attention uses RoPE, QK normalization, RMSNorm, SwiGLU, and time/state conditioning with adaptive modulation. The optional `model.action.condition_on_target` path also conditions each action on the numeric attributes of the predicted target.
 - A metric command supplies an absolute pose or an offset from a graph reference. The current object pose and residual become attention tokens. The residual also modulates every action block. Metric inputs are optional per observation.
 - Training combines conditional flow matching with optional relation, immediate-target and goal-role supervision.
-- Inference encodes the observation once per chunk and integrates the velocity field with Euler or Heun steps. A policy wrapper supports receding-horizon execution and replans when the graph or instruction changes.
+- Inference encodes the observation once per chunk and reuses each action block's visual and graph keys and values across Euler or Heun evaluations. A policy wrapper supports receding-horizon execution and replans when the graph or instruction changes.
 
 See [architecture and equations](docs/architecture.md), [data format](docs/data.md), and [training](docs/training.md).
 
@@ -217,6 +217,8 @@ def predict(observation):
 ```
 
 Use `policy.act(...)` to consume the first `execute_steps` actions and then replan. Call `policy.reset()` at episode boundaries and `force_replan=True` after an external event that requires immediate replanning. Graph changes already invalidate the action queue. Images/state changing alone do not invalidate it before `execute_steps` is reached.
+
+Cross-attention K/V caching is enabled by default for repeated flow evaluations. Each new chunk gets a fresh cache. For a smaller memory footprint, load the policy with `WISEPolicy.from_checkpoint(path, use_kv_cache=False)`. [How the cache works](docs/architecture.md#cross-attention-cache) · [Benchmark and CPU timings](docs/validation.md#cross-attention-cache-2026-12-26)
 
 An optional local HTTP service is included:
 

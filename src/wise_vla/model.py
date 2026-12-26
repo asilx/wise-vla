@@ -10,7 +10,7 @@ from .backbones import build_backbone
 from .config import WISEConfig
 from .graph import GraphBatch
 from .metric import PoseFeatures
-from .nn.action_expert import ActionExpert
+from .nn.action_expert import ActionExpert, BlockKV
 from .nn.attention import RMSNorm
 from .nn.graph_encoder import GraphEncoder
 from .nn.pose_encoder import GoalPoseEncoder, GoalPoseHead
@@ -24,6 +24,7 @@ class ActionContext:
     action_memory_mask: Tensor
     target_condition: Tensor | None
     pose_condition: Tensor | None
+    kv_cache: tuple[BlockKV, ...] | None = None
 
 
 @dataclass
@@ -39,7 +40,7 @@ class PolicyContext:
     pose_condition: Tensor | None = None
 
     def for_actions(self, conditioning="full") -> ActionContext:
-        """Construct action keys once per chunk. Supervision uses the original nodes."""
+        """Select this chunk's conditioning streams. Supervision uses the original nodes."""
         if conditioning not in {"full", "graph", "pose", "none"}:
             raise ValueError("conditioning must be full, graph, pose or none")
         use_graph = conditioning in {"full", "graph"}
@@ -98,7 +99,9 @@ class WISEVLA(nn.Module):
             or features.mask.shape != features.tokens.shape[:2]
             or features.node_semantics.shape[:2] != graph.node_mask.shape
         ):
-            raise ValueError("VLM tokens, attention masks and node labels must match the graph batch")
+            raise ValueError(
+                "VLM tokens, attention masks and node labels must match the graph batch"
+            )
         dtype = self.visual_projection[0].weight.dtype
         visual = self.visual_projection(features.tokens.to(dtype))
         semantics = self.semantic_projection(features.node_semantics.to(dtype))
@@ -240,11 +243,13 @@ class WISEVLA(nn.Module):
         generator=None,
         ablate_graph=False,
         conditioning="full",
+        use_kv_cache=True,
     ):
         """Encode observations once, integrate a velocity field, return normalized actions.
 
         ablate_graph removes every structured path, including graph-derived poses.
         conditioning="pose" retains metric geometry without neural graph attention.
+        Set use_kv_cache=False to trade repeated cross-attention projections for less memory.
         """
         if self.training:
             raise RuntimeError("Call model.eval() before sampling actions")
@@ -261,6 +266,7 @@ class WISEVLA(nn.Module):
             solver=solver,
             generator=generator,
             conditioning=conditioning,
+            use_kv_cache=use_kv_cache,
         )
 
     @torch.no_grad()
@@ -275,6 +281,7 @@ class WISEVLA(nn.Module):
         solver=None,
         generator=None,
         conditioning="full",
+        use_kv_cache=True,
     ):
         """Reuse the same VLM/graph encoding across paired action-path ablations."""
         if self.training:
@@ -296,6 +303,14 @@ class WISEVLA(nn.Module):
         valid = self._valid_actions(x, action_mask, b, name="noise")
         x = torch.where(valid, x, 0)
         context = observation.for_actions(conditioning)
+        # Keep projections local to this solve, after selecting graph and pose inputs.
+        # A single Euler evaluation has nothing to reuse.
+        if (
+            use_kv_cache
+            and (steps > 1 or solver == "heun")
+            and isinstance(self.action_expert, ActionExpert)
+        ):
+            context.kv_cache = self.action_expert.project_kv(context)
         dt = 1.0 / steps
         for i in range(steps):
             time = torch.full((b,), i * dt, device=state.device)

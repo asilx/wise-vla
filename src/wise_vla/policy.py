@@ -41,17 +41,18 @@ class ActionBounds:
 
 
 class WISEPolicy:
-    def __init__(self, model, stats, *, bounds: ActionBounds | None = None):
+    def __init__(self, model, stats, *, bounds: ActionBounds | None = None, use_kv_cache=True):
         self.model, self.stats, self.bounds = model.eval(), stats, bounds
+        self.use_kv_cache = use_kv_cache
         self.device = next(model.parameters()).device
         self.processor = ObservationProcessor(model.config)
         self.tensorizer = GraphTensorizer(model.config.graph)
         self.reset()
 
     @classmethod
-    def from_checkpoint(cls, path, device="cpu", *, bounds=None, use_ema=True):
+    def from_checkpoint(cls, path, device="cpu", *, bounds=None, use_ema=True, use_kv_cache=True):
         model, stats = load_policy_model(path, device, use_ema=use_ema)
-        return cls(model, stats, bounds=bounds)
+        return cls(model, stats, bounds=bounds, use_kv_cache=use_kv_cache)
 
     def reset(self):
         self.queue = deque()
@@ -162,7 +163,12 @@ class WISEPolicy:
             torch.Generator(device=self.device).manual_seed(seed) if seed is not None else None
         )
         actions = self.model.sample_actions(
-            inputs, batch_graph, normalized, generator=generator, conditioning=conditioning
+            inputs,
+            batch_graph,
+            normalized,
+            generator=generator,
+            conditioning=conditioning,
+            use_kv_cache=self.use_kv_cache,
         )
         actions = self.stats.denormalize_action(actions)[0].cpu().numpy()
         if not np.isfinite(actions).all():

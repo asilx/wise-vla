@@ -1,4 +1,5 @@
 import math
+from typing import NamedTuple
 
 import torch
 from torch import Tensor, nn
@@ -39,6 +40,13 @@ def rotary(x: Tensor) -> Tensor:
     return torch.stack((even * cos - odd * sin, even * sin + odd * cos), dim=-1).flatten(-2)
 
 
+class ProjectedKV(NamedTuple):
+    """Keys after RMSNorm and unnormalized values, split into attention heads."""
+
+    key: Tensor
+    value: Tensor
+
+
 class Attention(nn.Module):
     def __init__(self, dim: int, heads: int, dropout: float = 0, rope: bool = False):
         super().__init__()
@@ -50,30 +58,31 @@ class Attention(nn.Module):
         self.q_norm, self.k_norm = RMSNorm(self.head_dim), RMSNorm(self.head_dim)
         self.dropout, self.rope = dropout, rope
 
+    def _split(self, x: Tensor) -> Tensor:
+        return x.unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
+
+    def project_kv(self, context: Tensor) -> ProjectedKV:
+        return ProjectedKV(self.k_norm(self._split(self.k(context))), self._split(self.v(context)))
+
     def forward(
         self,
         query: Tensor,
-        context: Tensor | None = None,
+        context: Tensor | ProjectedKV | None = None,
         mask: Tensor | None = None,
         bias: Tensor | None = None,
     ):
-        context = query if context is None else context
         batch, qlen, dim = query.shape
-
-        def split(x):
-            return x.view(batch, -1, self.heads, self.head_dim).transpose(1, 2)
-
-        q, k, v = (
-            self.q_norm(split(self.q(query))),
-            self.k_norm(split(self.k(context))),
-            split(self.v(context)),
-        )
+        q = self.q_norm(self._split(self.q(query)))
+        if isinstance(context, ProjectedKV):
+            k, v = context
+        else:
+            k, v = self.project_kv(query if context is None else context)
         if self.rope:
             q, k = rotary(q), rotary(k)
         attn_mask = bias
         if mask is not None:
             # All callers provide a global/null token, so no row is fully masked.
-            padding = torch.zeros(batch, 1, 1, context.shape[1], device=q.device, dtype=q.dtype)
+            padding = torch.zeros(batch, 1, 1, k.shape[-2], device=q.device, dtype=q.dtype)
             padding.masked_fill_(~mask[:, None, None, :], float("-inf"))
             attn_mask = padding if bias is None else padding + bias.to(q.dtype)
         result = F.scaled_dot_product_attention(
