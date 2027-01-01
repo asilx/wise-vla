@@ -1,5 +1,29 @@
 # Validation record
 
+## Asynchronous action availability (2027-01-01)
+
+The [timing replay](../examples/benchmark_async_policy.py) runs for 80 ticks at 20 Hz with a 16-row horizon and a four-tick request interval. At tick 37 the placement offset reverses while the scene and instruction remain unchanged. Each cell counts ticks with a current action, including startup and the interruption for the changed command. Higher availability says nothing about the quality of those actions.
+
+| Simulated prediction delay | Serial, limit 4 | Async, limit 4 | Async, limit 5 |
+|---|---:|---:|---:|
+| 100 ms | 52/80 | 75/80 | 75/80 |
+| 200 ms | 37/80 | 69/80 | 69/80 |
+| 250 ms | 32/80 | 54/80 | 67/80 |
+| 400 ms | 24/80 | 32/80 | 40/80 |
+| 800 ms | 0/80 | 0/80 | 0/80 |
+
+The serial column models a controller that starts a new request only after consuming the previous plan or retiring it on a goal change. It uses the same observation-based deadlines as the two asynchronous runs. The asynchronous columns run the [actual scheduler](async-inference.md) with a randomly initialized tiny policy and a simulated executor. It delays the release of each prediction by the specified number of ticks, rounding up. The replay checks each returned row against its source chunk and rejects any output from the earlier goal after tick 36. No robot actions are sent.
+
+At 250 ms the extended limit leaves 13 ticks without an action. Five occur at startup. The command changes at tick 37 while the prediction from tick 35 is running. That result is discarded at tick 40 and the replacement arrives at tick 45, leaving another eight ticks uncovered. Overlap can also delay a response to a new command. At 200 ms the serial schedule first serves the new command at tick 41 and the asynchronous schedules at tick 44.
+
+```bash
+for delay in 100 200 250 400 800; do
+    python examples/benchmark_async_policy.py --delay-ms "$delay"
+done
+```
+
+Separately, we ran a single background prediction with the full `configs/qwen3_vl_2b.yaml` model on one Intel Xeon Platinum 8573C CPU thread with PyTorch 2.7.1. The frozen bf16 Qwen3-VL-2B backbone used revision `89644892e4d85e24eaac8bacfd4f463576704203`. The heads used random weights. A synthetic placement observation with a 448 × 448 RGB view, identity normalization and seed 24 produced the same 16 × 7 array as a direct prediction (maximum absolute difference 0). The background call took about 14 seconds, well beyond the 800 ms horizon. The scheduler discarded the expired result. This check establishes output agreement and expiry handling on CPU. GPU timing and physical control remain untested.
+
 ## Cross-attention cache (2026-12-26)
 
 We timed the [same action sampler](../examples/benchmark_kv_cache.py) with `use_kv_cache` off and on. Each pair used identical weights, a single synthetic placement observation, a zero state and the same initial noise. Timings are medians in milliseconds per action chunk, collected on one AMD EPYC 9V45 CPU thread with PyTorch 2.7.1. Each path ran once for warm-up. Subsequent pairs alternated execution order. The cached measurements include building a new cache for every chunk.

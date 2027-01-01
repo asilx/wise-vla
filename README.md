@@ -218,6 +218,8 @@ def predict(observation):
 
 Use `policy.act(...)` to consume the first `execute_steps` actions and then replan. Call `policy.reset()` at episode boundaries and `force_replan=True` after an external event that requires immediate replanning. Graph changes already invalidate the action queue. Images/state changing alone do not invalidate it before `execute_steps` is reached.
 
+For **time-indexed commands** that permit skipping elapsed rows, [asynchronous inference](docs/async-inference.md) runs one prediction in the background while the caller consumes a previous chunk. `AsyncWISEPolicy.step` returns a timestamped action or `None` when no current row is available. The adapter must handle gaps. Run `python examples/benchmark_async_policy.py` to replay a goal change with a simulated 250 ms delay at 20 Hz.
+
 Cross-attention K/V caching is enabled by default for repeated flow evaluations. Each new chunk gets a fresh cache. For a smaller memory footprint, load the policy with `WISEPolicy.from_checkpoint(path, use_kv_cache=False)`. [How the cache works](docs/architecture.md#cross-attention-cache) · [Benchmark and CPU timings](docs/validation.md#cross-attention-cache-2026-12-26)
 
 An optional local HTTP service is included:
@@ -268,6 +270,7 @@ See [validation record](docs/validation.md) for exactly what has been executed. 
 | `src/wise_vla/train.py` | Training and exact sampling-position resume |
 | `src/wise_vla/checkpoint.py` | Atomic checkpoints, EMA, policy loading |
 | `src/wise_vla/policy.py` | Denormalization and action queue |
+| `src/wise_vla/async_policy.py` | Background prediction, action deadlines and optional pose tolerances |
 | `src/wise_vla/evaluate.py` | Held-out imitation metrics and graph ablation |
 | `src/wise_vla/pick_place.py` | Grasp and release dynamics, expert recovery datasets and paired closed-loop evaluation |
 | `src/wise_vla/metric_place.py` | Six-DoF demonstrations, slip, occlusion and paired terminal-pose evaluation |

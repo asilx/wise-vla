@@ -23,6 +23,13 @@ def _inference_graph(graph, task_memory):
     return {key: value for key, value in graph.items() if key != "target_id"}
 
 
+def _action_context(instruction, graph, task_memory):
+    """Compare the effective graph, including geometry, and the current work order."""
+    encoded = json.dumps(graph, sort_keys=True, default=graph_json_default).encode()
+    signature = hashlib.sha256(encoded).hexdigest()
+    return instruction, signature, task_memory.scope if task_memory is not None else None
+
+
 @dataclass
 class ActionBounds:
     """Optional bounds in the robot's denormalized action units; reject, don't silently clip."""
@@ -189,10 +196,7 @@ class WISEPolicy:
         task_memory: TaskMemory | None = None,
     ):
         graph = _inference_graph(graph, task_memory)
-        # Invalidate cached actions on observed graph changes, including geometry and removed nodes.
-        encoded = json.dumps(graph, sort_keys=True, default=graph_json_default).encode()
-        signature = hashlib.sha256(encoded).hexdigest()
-        context = (instruction, signature, task_memory.scope if task_memory is not None else None)
+        context = _action_context(instruction, graph, task_memory)
         if force_replan or context != self.last_context:
             self.queue.clear()
         if not self.queue:

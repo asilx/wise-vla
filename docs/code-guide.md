@@ -198,6 +198,8 @@ policy.reset()
 
 [`TaskMemory.overlay`](../src/wise_vla/task_memory.py) applies revisioned work orders before the queue check. A `part_of` assignment only appears when both endpoints are visible. The policy removes the training label `target_id` before comparing observations. To propose the command's subject and anchor, call `ground_goal` with a trained role head and supply the numeric offset separately.
 
+**What if prediction takes five control ticks?** Follow [`AsyncWISEPolicy.step`](../src/wise_vla/async_policy.py) for time-indexed actions. Read `_check_context` first, then `_poll`. If the observation came from tick 10 and the result arrives at tick 15, the first usable action is row 5. The [timing guide](async-inference.md) explains when this is appropriate and how to reproduce a command change during inference.
+
 ## From RGB-D to the next graph snapshot
 
 This standalone example starts with five known landmark matches. Four corners lie on a plane one metre from a camera aligned with the robot base. The centre has a bad depth reading. After the first visual estimate, the hand moves one centimetre along x while the object is occluded.
@@ -258,6 +260,7 @@ Use the tests as small, executable examples when changing one part of the system
 | Attention or the flow solver | [Attention](../src/wise_vla/nn/attention.py) and [action expert](../src/wise_vla/nn/action_expert.py) | [Gradients, padding and solver direction](../tests/test_model.py) |
 | Goal frames or assignment changes | [Rigid transforms](../src/wise_vla/geometry.py) and [goal resolution](../src/wise_vla/metric.py) | [Pose and role tests](../tests/test_metric_pose.py) and [work-order tests](../tests/test_task_memory.py) |
 | Camera or tracker adapter | [RGB-D lifting](../src/wise_vla/rgbd.py) and [tracking](../src/wise_vla/tracking.py) | [Calibration and outliers](../tests/test_rgbd.py) and [closed-loop feedback](../tests/test_metric_place.py) |
+| Background prediction and action deadlines | [Timing guide](async-inference.md) and [async policy](../src/wise_vla/async_policy.py) | [Delay, invalidation and worker tests](../tests/test_async_policy.py) |
 
 Run a focused check from the repository root with the development dependencies installed.
 
